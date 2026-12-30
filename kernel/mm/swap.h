@@ -34,7 +34,6 @@ typedef u64 swap_entry_t;
 
 #define SWAP_SHIFT          8
 #define PAGE_SECT           (PAGE_SIZE / SECTION_SIZE)
-#define SWAP_MAX_OFFSET     (IDE_SECTIONS / PAGE_SECT)
 
 static inline swap_entry_t addr2swap(u64 addr) {
     return (addr >> PAGE_SHIFT) << SWAP_SHIFT;
@@ -42,16 +41,24 @@ static inline swap_entry_t addr2swap(u64 addr) {
 
 static inline u64 swap_offset(swap_entry_t entry) {
     u64 offset = entry >> SWAP_SHIFT;
-    ASSERT(offset > 0 && offset < SWAP_MAX_OFFSET);
+    u64 max_offset = count_ide_sects(DEV_SWAP) / PAGE_SECT;
+
+    ASSERT(offset > 0 && offset < max_offset);
+    ASSERT(offset <= UINT32_MAX / PAGE_SECT);
+
     return offset;
 }
 
 static inline void read_swap_ide(swap_entry_t entry, struct page* page) {
-    read_ide_sects((void*) page2va(page), swap_offset(entry) * PAGE_SECT, PAGE_SECT);
+    u32 src_sect = (u32) (swap_offset(entry) * PAGE_SECT);
+    if (read_ide_sects(DEV_SWAP, (void*) page2va(page), src_sect, PAGE_SECT))
+        PANIC("read swap page failed.");
 }
 
 static inline void write_swap_ide(swap_entry_t entry, struct page* page) {
-    write_ide_sects((void*) page2va(page), swap_offset(entry) * PAGE_SECT, PAGE_SECT);
+    u32 dst_sect = (u32) (swap_offset(entry) * PAGE_SECT);
+    if (write_ide_sects(DEV_SWAP, (const void*) page2va(page), dst_sect, PAGE_SECT))
+        PANIC("write swap page failed.");
 }
 
 

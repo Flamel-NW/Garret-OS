@@ -1,8 +1,7 @@
 #include "defs.h"
-#include "intr.h"
+#include "ide.h"
 #include "schedule.h"
 #include "stdio.h"
-#include "stdlib.h"
 #include "string.h"
 #include "debug.h"
 #include "swap.h"
@@ -31,6 +30,7 @@ i32 init_kernel() {
 
     init_idt();
 
+    init_ide();
     init_swap();
     test_vmm();
 
