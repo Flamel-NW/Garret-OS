@@ -13,5 +13,6 @@ char* strrev(char* s);
 
 void* memset(void* s, char c, u64 n);
 void* memcpy(void* dst, const void* src, u64 n);
+void* memmove(void* dst, const void* src, u64 n);
 
 #endif // __LIB_STRING_H__

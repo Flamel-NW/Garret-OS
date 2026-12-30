@@ -32,7 +32,8 @@ INCLUDE := -I lib \
 		   -I kernel/driver \
 		   -I kernel/sync \
 		   -I kernel/trap \
-		   -I kernel/syscall
+           -I kernel/syscall \
+           -I kernel/fs
 
 CSRCS := $(filter-out user/%, $(wildcard */*.c */*/*.c))
 SSRCS := $(filter-out user/%, $(wildcard */*.S */*/*.S))

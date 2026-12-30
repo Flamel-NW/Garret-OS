@@ -46,3 +46,23 @@ void* memcpy(void* dst, const void* src, u64 n) {
         *p++ = *s++;
     return dst;
 }
+
+void* memmove(void* dst, const void* src, u64 n) {
+    if (!n || dst == src)
+        return dst;
+
+    const u8* s = src;
+    u8* p = dst;
+
+    // 目标起点落在源区间内部时，从后向前复制
+    if ((u64) p > (u64) s && (u64) p - (u64) s < n) {
+        p += n;
+        s += n;
+        while (n--)
+            *--p = *--s;
+    } else {
+        while (n--)
+            *p++ = *s++;
+    }
+    return dst;
+}
