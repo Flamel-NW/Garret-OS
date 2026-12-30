@@ -30,11 +30,12 @@ struct file_manager {
     struct semaphore sem;       // protect curr_dir and fd_array
 };
 
+void init_fs();
 struct fs* alloc_fs(u32 type);
 
 struct file_manager* init_fm();
 void del_fm(struct file_manager* fm);
-void close_all_files(struct file_manager* fm);
+void close_files(struct file_manager* fm);
 i32 dup_fm(struct file_manager* from, struct file_manager* to);
 
 #endif // __KERNEL_FS_FS_H__

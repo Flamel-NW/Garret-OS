@@ -33,14 +33,14 @@ void init_vfs_dev_list() {
 }
 
 // 调用方已持有设备链表锁
-static bool check_dev_name_conflict(const char* name) {
+static struct vfs_dev* get_vfs_dev_nolock(const char* name) {
     struct list* list = &g_vfs_dev_list;
     while ((list = list->next) != &g_vfs_dev_list) {
         struct vfs_dev* vdev = LIST2VFS_DEV(dev_link, list);
         if (strcmp(vdev->name, name) == 0)
-            return true;
+            return vdev;
     }
-    return false;
+    return NULL;
 }
 
 i32 add_vfs_dev(const char* name, struct inode* node, bool mountable) {
@@ -68,7 +68,7 @@ i32 add_vfs_dev(const char* name, struct inode* node, bool mountable) {
     vdev->mountable = mountable;
 
     down(&g_vfs_dev_list_sem);
-    if (check_dev_name_conflict(dev_name)) {
+    if (get_vfs_dev_nolock(dev_name)) {
         up(&g_vfs_dev_list_sem);
         free(vdev, sizeof(struct vfs_dev));
         free(dev_name, len + 1);
@@ -126,4 +126,112 @@ const char* get_dev_name(struct fs* fs) {
     }
     up(&g_vfs_dev_list_sem);
     return name;
+}
+
+i32 mount_vfs_dev(const char* name,
+        i32 (*mount) (struct device* dev, struct fs** fs_store)) {
+    if (!name || !mount)
+        return -E_INVAL;
+
+    i32 ret;
+    down(&g_vfs_dev_list_sem);
+    struct vfs_dev* vdev = get_vfs_dev_nolock(name);
+    if (!vdev || !vdev->mountable) {
+        ret = -E_NO_DEV;
+    } else if (vdev->fs) {
+        ret = -E_BUSY;
+    } else {
+        struct fs* fs = NULL;
+        ret = mount(inode2dev(vdev->node), &fs);
+        if (!ret) {
+            ASSERT(fs != NULL && fs->get_root != NULL);
+            vdev->fs = fs;
+        }
+    }
+    up(&g_vfs_dev_list_sem);
+    return ret;
+}
+
+// 调用方持有设备链表锁，且设备已挂载
+static i32 unmount_vfs_dev_nolock(struct vfs_dev* vdev) {
+    struct fs* fs = vdev->fs;
+    ASSERT(fs != NULL && fs->sync != NULL && fs->unmount != NULL);
+
+    i32 ret = fs->sync(fs);
+    if (!ret)
+        ret = fs->unmount(fs);
+    if (!ret)
+        vdev->fs = NULL;
+    return ret;
+}
+
+i32 unmount_vfs_dev(const char* name) {
+    if (!name)
+        return -E_INVAL;
+
+    i32 ret;
+    down(&g_vfs_dev_list_sem);
+    struct vfs_dev* vdev = get_vfs_dev_nolock(name);
+    if (!vdev || !vdev->mountable) {
+        ret = -E_NO_DEV;
+    } else if (!vdev->fs) {
+        ret = -E_INVAL;
+    } else {
+        ret = unmount_vfs_dev_nolock(vdev);
+    }
+    up(&g_vfs_dev_list_sem);
+    return ret;
+}
+
+i32 unmount_vfs_devs() {
+    i32 first_error = 0;
+
+    down(&g_vfs_dev_list_sem);
+    struct list* list = &g_vfs_dev_list;
+    while ((list = list->next) != &g_vfs_dev_list) {
+        struct vfs_dev* vdev = LIST2VFS_DEV(dev_link, list);
+        if (!vdev->mountable || !vdev->fs)
+            continue;
+
+        i32 ret = unmount_vfs_dev_nolock(vdev);
+        if (ret && !first_error)
+            first_error = ret;
+    }
+    up(&g_vfs_dev_list_sem);
+    return first_error;
+}
+
+i32 sync_vfs() {
+    i32 first_error = 0;
+
+    down(&g_vfs_dev_list_sem);
+    struct list* list = &g_vfs_dev_list;
+    while ((list = list->next) != &g_vfs_dev_list) {
+        struct vfs_dev* vdev = LIST2VFS_DEV(dev_link, list);
+        struct fs* fs = vdev->fs;
+        if (!fs)
+            continue;
+
+        ASSERT(fs->sync != NULL);
+        i32 ret = fs->sync(fs);
+        if (ret && !first_error)
+            first_error = ret;
+    }
+    up(&g_vfs_dev_list_sem);
+    return first_error;
+}
+
+void cleanup_vfs() {
+    down(&g_vfs_dev_list_sem);
+    struct list* list = &g_vfs_dev_list;
+    while ((list = list->next) != &g_vfs_dev_list) {
+        struct vfs_dev* vdev = LIST2VFS_DEV(dev_link, list);
+        struct fs* fs = vdev->fs;
+        if (!fs)
+            continue;
+
+        ASSERT(fs->cleanup != NULL);
+        fs->cleanup(fs);
+    }
+    up(&g_vfs_dev_list_sem);
 }

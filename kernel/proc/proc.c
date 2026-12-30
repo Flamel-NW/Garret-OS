@@ -11,6 +11,7 @@
 #include "elf.h"
 #include "monitor.h"
 #include "fs.h"
+#include "vfs.h"
 
 #define HASH_SHIFT      10
 #define HASH_LIST_SIZE  (1 << 10)
@@ -398,6 +399,10 @@ static i32 init_main(void* arg) {
 
     while (!do_wait(0, NULL))
         schedule();
+
+    set_bootfs(NULL);
+    set_curr_dir(NULL);
+    cleanup_vfs();
 
     putstr("all user-mode processes have quit.\n");
     ASSERT(g_init_proc->child == NULL && g_init_proc->younger == NULL && g_init_proc->older == NULL);

@@ -10,6 +10,8 @@
 #include "pmm.h"
 #include "vmm.h"
 #include "proc.h"
+#include "fs.h"
+
 
 i32 init_kernel() __attribute__((noreturn));
 
@@ -36,6 +38,8 @@ i32 init_kernel() {
 
     init_scheduler();
     init_proc();
+
+    init_fs();
 
     init_timer();
 

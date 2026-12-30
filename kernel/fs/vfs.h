@@ -3,14 +3,24 @@
 
 #include "defs.h"
 
+
 struct inode;
 struct fs;
 struct iobuf;
+struct device;
 
 void init_vfs();
 void init_vfs_dev_list();
 
+i32 sync_vfs();
+void cleanup_vfs();
+
 i32 add_vfs_dev(const char* name, struct inode* node, bool mountable);
+
+i32 mount_vfs_dev(const char* name,
+                  i32 (*mount) (struct device* dev, struct fs** fs_store));
+i32 unmount_vfs_dev(const char* name);
+i32 unmount_vfs_devs();
 
 i32 get_dev_root(const char* name, struct inode** node_store);
 const char* get_dev_name(struct fs* fs);

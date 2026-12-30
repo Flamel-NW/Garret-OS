@@ -3,7 +3,14 @@
 #include "pmm.h"
 #include "assert.h"
 #include "inode.h"
+#include "vfs.h"
+#include "dev.h"
 
+
+void init_fs() {
+    init_vfs();
+    init_dev_disk();
+}
 
 struct file_manager* init_fm() {
     struct file_manager* fm = malloc(PAGE_SIZE);
@@ -33,7 +40,7 @@ void del_fm(struct file_manager* fm) {
     free(fm, PAGE_SIZE);
 }
 
-void close_all_files(struct file_manager* fm) {
+void close_files(struct file_manager* fm) {
     ASSERT(fm != NULL && fm->use_count > 0);
 
     // 保留标准输入和标准输出
