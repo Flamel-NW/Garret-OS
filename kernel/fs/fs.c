@@ -1,0 +1,64 @@
+#include "fs.h"
+
+#include "pmm.h"
+#include "assert.h"
+#include "inode.h"
+
+
+struct file_manager* init_fm() {
+    struct file_manager* fm = malloc(PAGE_SIZE);
+    if (fm) {
+        fm->curr_dir = NULL;
+        fm->fd_array = (struct file*) (fm + 1);
+        fm->use_count = 0;
+        init_sem(&(fm->sem), 1);
+        init_fd_array(fm->fd_array);
+    }
+    return fm;
+}
+
+void del_fm(struct file_manager* fm) {
+    ASSERT(fm != NULL && fm->use_count == 0);
+
+    if (fm->curr_dir)
+        dec_inode_ref_count(fm->curr_dir);
+
+    for (u64 i = 0; i < MAX_FD_COUNT; i++) {
+        struct file* file = &fm->fd_array[i];
+        if (file->state == FD_OPENED)
+            close_fd_entry(file);
+        ASSERT(file->state == FD_NONE);
+    }
+
+    free(fm, PAGE_SIZE);
+}
+
+void close_all_files(struct file_manager* fm) {
+    ASSERT(fm != NULL && fm->use_count > 0);
+
+    // 保留标准输入和标准输出
+    for (u64 i = 2; i < MAX_FD_COUNT; i++) {
+        struct file* file = &fm->fd_array[i];
+        if (file->state == FD_OPENED)
+            close_fd_entry(file);
+    }
+}
+
+i32 dup_fm(struct file_manager* from, struct file_manager* to) {
+    ASSERT(from != NULL && to != NULL);
+    ASSERT(from->use_count > 0 && to->use_count == 0);
+
+    to->curr_dir = from->curr_dir;
+    if (to->curr_dir)
+        inc_inode_ref_count(to->curr_dir);
+
+    for (u64 i = 0; i < MAX_FD_COUNT; i++) {
+        struct file* from_file = &from->fd_array[i];
+        if (from_file->state == FD_OPENED) {
+            struct file* to_file = &to->fd_array[i];
+            to_file->state = FD_INIT;
+            dup_fd_entry(from_file, to_file);
+        }
+    }
+    return 0;
+}

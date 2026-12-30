@@ -1,8 +1,11 @@
 #include "defs.h"
+
 #include "proc.h"
 #include "timer.h"
 #include "trap.h"
 #include "unistd.h"
+#include "sysfile.h"
+#include "file.h"
 
 
 static i32 sys_exit(u64 arg[]) {
@@ -62,6 +65,67 @@ static i32 sys_sleep(u64 arg[]) {
     return do_sleep(arg[0]);
 }
 
+static i32 sys_open(u64 arg[]) {
+    const char* user_path = (const char*) arg[0];
+    u32 open_flags = (u32) arg[1];
+    return do_open(user_path, open_flags);
+}
+
+static i32 sys_close(u64 arg[]) {
+    i32 fd = (i32) arg[0];
+    return close_file(fd);
+}
+
+static i32 sys_read(u64 arg[]) {
+    i32 fd = (i32) arg[0];
+    void* user_buf = (void*) arg[1];
+    u64 len = arg[2];
+    return do_read(fd, user_buf, len);
+}
+
+static i32 sys_write(u64 arg[]) {
+    i32 fd = (i32) arg[0];
+    const void* user_buf = (const void*) arg[1];
+    u64 len = arg[2];
+    return do_write(fd, user_buf, len);
+}
+
+static i32 sys_seek(u64 arg[]) {
+    i32 fd = (i32) arg[0];
+    i64 offset = (i64) arg[1];
+    i32 whence = (i32) arg[2];
+    return seek_file(fd, offset, whence);
+}
+
+static i32 sys_fstat(u64 arg[]) {
+    i32 fd = (i32) arg[0];
+    struct stat* user_stat = (struct stat*) arg[1];
+    return do_fstat(fd, user_stat);
+}
+
+static i32 sys_fsync(u64 arg[]) {
+    i32 fd = (i32) arg[0];
+    return fsync_file(fd);
+}
+
+static i32 sys_getcwd(u64 arg[]) {
+    char* user_buf = (char*) arg[0];
+    u64 len = arg[1];
+    return do_getcwd(user_buf, len);
+}
+
+static i32 sys_get_dir_entry(u64 arg[]) {
+    i32 fd = (i32) arg[0];
+    struct dirent* user_dirent = (struct dirent*) arg[1];
+    return do_get_dir_entry(fd, user_dirent);
+}
+
+static i32 sys_dup(u64 arg[]) {
+    i32 from_fd = (i32) arg[0];
+    i32 to_fd = (i32) arg[1];
+    return dup_file(from_fd, to_fd);
+}
+
 static i32 (*syscalls[]) (u64 arg[]) = {
     [SYS_EXIT]          = sys_exit,
     [SYS_FORK]          = sys_fork,
@@ -74,6 +138,16 @@ static i32 (*syscalls[]) (u64 arg[]) = {
     [SYS_GETTIME]       = sys_gettime,
     [SYS_SET_PRIORITY]  = sys_set_priority,
     [SYS_SLEEP]         = sys_sleep,
+    [SYS_OPEN]          = sys_open,
+    [SYS_CLOSE]         = sys_close,
+    [SYS_READ]          = sys_read,
+    [SYS_WRITE]         = sys_write,
+    [SYS_SEEK]          = sys_seek,
+    [SYS_FSTAT]         = sys_fstat,
+    [SYS_FSYNC]         = sys_fsync,
+    [SYS_GETCWD]        = sys_getcwd,
+    [SYS_GET_DIR_ENTRY] = sys_get_dir_entry,
+    [SYS_DUP]           = sys_dup,
 };
 
 void syscall() {

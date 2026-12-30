@@ -20,8 +20,42 @@
 
 #define SYS_SET_PRIORITY    31
 
+#define SYS_OPEN            100
+#define SYS_CLOSE           101
+#define SYS_READ            102
+#define SYS_WRITE           103
+#define SYS_SEEK            104
+#define SYS_FSTAT           110
+#define SYS_FSYNC           111
+#define SYS_GETCWD          121
+#define SYS_GET_DIR_ENTRY   128
+#define SYS_DUP             130
+
 /* SYS_FORK flags */
-#define CLONE_VM        0x00000001  // set if VM shared between processes
-#define CLONE_THREAD    0x00000002  // thread group
+#define CLONE_VM            0x00000001  // set if VM shared between processes
+#define CLONE_THREAD        0x00000002  // thread group
+#define CLONE_FS            0x00000004  // share the working directory and file descriptor table
+
+/* VFS open flags */
+#define O_RDONLY            0           // read only
+#define O_WRONLY            1           // write only
+#define O_RDWR              2           // read and write
+#define O_ACCMODE           3           // access mode mask
+
+#define O_CREAT             0x00000004  // create file if it does not exist
+#define O_EXCL              0x00000008  // fail if O_CREAT and file exists
+#define O_TRUNC             0x00000010  // truncate file upon open
+#define O_APPEND            0x00000020  // append on each write
+
+#define FD_AUTO             (-0x9527)   // use the first free fd
+
+/* VFS seek modes */
+#define SEEK_SET            0           // relative to the beginning of the file
+#define SEEK_CUR            1           // relative to the current offset
+#define SEEK_END            2           // relative to the end of the file
+
+#define MAX_DEV_NAME_LEN    31
+#define MAX_FILE_NAME_LEN   255
+#define MAX_FILE_PATH_LEN   4095
 
 #endif // __LIB_UNISTD_H__

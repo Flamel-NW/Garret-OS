@@ -11,8 +11,8 @@ void init_ide() {
     init_ramdisk(DEV_SWAP, &g_ide_devices[DEV_SWAP]);
     ASSERT(check_ide_device(DEV_SWAP));
 
-    init_ramdisk(DEV_DISK0, &g_ide_devices[DEV_DISK0]);
-    ASSERT(check_ide_device(DEV_DISK0));
+    init_ramdisk(DEV_DISK, &g_ide_devices[DEV_DISK]);
+    ASSERT(check_ide_device(DEV_DISK));
 }
 
 bool check_ide_device(u32 dev_id) {

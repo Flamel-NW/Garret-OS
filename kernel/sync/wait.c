@@ -9,10 +9,6 @@ void init_wait(struct wait* wait, struct pcb* proc) {
     init_list(&(wait->wait_link));
 }
 
-void init_wait_queue(struct list* wait_queue) {
-    init_list(wait_queue);
-}
-
 void add_wait_queue(struct list* wait_queue, struct wait* wait) {
     ASSERT(list_empty(&(wait->wait_link)) && wait->proc != NULL);
     wait->wait_queue = wait_queue;
@@ -53,10 +49,6 @@ struct wait* wait_queue_last(struct list* wait_queue) {
     if (list != wait_queue)
         return LIST2WAIT(wait_link, list);
     return NULL;
-}
-
-bool wait_queue_empty(struct list* wait_queue) {
-    return list_empty(wait_queue);
 }
 
 void wakeup_wait(struct list* wait_queue, struct wait* wait, u32 wakeup_state, bool del) {

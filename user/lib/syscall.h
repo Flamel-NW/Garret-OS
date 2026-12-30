@@ -3,15 +3,30 @@
 
 #include "defs.h"
 
+
+struct stat;
+struct dirent;
+
 i32 sys_yield();
-i32 sys_exit(u64 status);
+i32 sys_exit(i32 status);
 i32 sys_fork();
-i32 sys_wait(i32 pid, u64* wait_status);
+i32 sys_wait(i32 pid, i32* wait_status);
 i32 sys_putc(u64 c);
 i32 sys_getpid();
 i32 sys_kill(i32 pid);
 i32 sys_gettime(void);
 void sys_set_priority(u64 priority);
 i32 sys_sleep(u64 time);
+
+i32 sys_open(const char* path, u32 open_flags);
+i32 sys_close(i32 fd);
+i32 sys_read(i32 fd, void* buf, u64 len);
+i32 sys_write(i32 fd, const void* buf, u64 len);
+i32 sys_seek(i32 fd, i64 offset, i32 whence);
+i32 sys_fstat(i32 fd, struct stat* stat);
+i32 sys_fsync(i32 fd);
+i32 sys_getcwd(char* buf, u64 len);
+i32 sys_get_dir_entry(i32 fd, struct dirent* dirent);
+i32 sys_dup(i32 from_fd, i32 to_fd);
 
 #endif // __USER_LIB_SYSCALL_H__

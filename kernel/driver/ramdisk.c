@@ -5,7 +5,7 @@
 
 
 static u8 g_swap_data[IDE_SIZE];
-static u8 g_disk0_data[IDE_SIZE];
+static u8 g_disk_data[IDE_SIZE];
 
 
 static i32 ramdisk_read_sects(struct ide_device* dev, void* dst, u32 src_sect, u64 num_sects) {
@@ -26,8 +26,8 @@ void init_ramdisk(u32 dev_id, struct ide_device* dev) {
 
     if (dev_id == DEV_SWAP)
         dev->base = g_swap_data;
-    else if (dev_id == DEV_DISK0)
-        dev->base = g_disk0_data;
+    else if (dev_id == DEV_DISK)
+        dev->base = g_disk_data;
     else
         return;
 

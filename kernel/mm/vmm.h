@@ -71,6 +71,10 @@ i32 handle_page_fault(struct vm_manager* vmm, u64 addr);
 
 bool check_vmm(struct vm_manager* vmm, u64 addr, u64 len, bool write);
 
+// 调用方持有当前进程的 vmm 锁
+bool copy_from_user(struct vm_manager* vmm, void* dst, const void* src, u64 len, bool writable);
+bool copy_to_user(struct vm_manager* vmm, void* dst, const void* src, u64 len);
+
 i32 dup_vmm(struct vm_manager* from, struct vm_manager* to);
 
 void del_vmas(struct vm_manager* vmm);

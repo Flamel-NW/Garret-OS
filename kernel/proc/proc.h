@@ -119,6 +119,8 @@ struct pcb {
     struct skew_heap run_pool;          // the entry in the run pool
     u32 stride;                         // the current stride of the process
     u32 priority;                       // the priority of process, set by set_priority
+
+    struct file_manager* fm;            // current working directory and file descriptor table
 };
 
 #define LIST2PCB(member, list) \

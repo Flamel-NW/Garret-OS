@@ -10,10 +10,12 @@
 #include "vmm.h"
 #include "elf.h"
 #include "monitor.h"
-
+#include "fs.h"
 
 #define HASH_SHIFT      10
 #define HASH_LIST_SIZE  (1 << 10)
+
+
 static inline u32 pid_hash(i32 pid) {
     return hash32(pid, HASH_SHIFT);
 }
@@ -137,7 +139,8 @@ static struct pcb* alloc_proc() {
         proc->time_slice = 0;
         proc->stride = 0;
         proc->priority = 1;
-        
+        proc->fm = NULL;
+
         init_list(&proc->list_link);
         init_list(&proc->hash_link);
         init_list(&proc->run_link);
@@ -227,6 +230,42 @@ static i32 copy_vmm(struct pcb* proc, u32 clone_flag) {
     return 0;
 }
 
+static i32 copy_fm(struct pcb* proc, u32 clone_flag) {
+    struct file_manager* fm;
+    struct file_manager* old_fm = g_curr_proc->fm;
+    ASSERT(old_fm != NULL);
+
+    if (clone_flag & CLONE_FS) {
+        fm = old_fm;
+    } else {
+        fm = init_fm();
+        if (!fm)
+            return -E_NO_MEM;
+
+        i32 ret = dup_fm(old_fm, fm);
+        if (ret) {
+            del_fm(fm);
+            return ret;
+        }
+    }
+
+    fm->use_count++;
+    proc->fm = fm;
+    return 0;
+}
+
+static void put_fm(struct pcb* proc) {
+    struct file_manager* fm = proc->fm;
+    if (!fm)
+        return;
+
+    ASSERT(fm->use_count > 0);
+    proc->fm = NULL;
+    fm->use_count--;
+    if (!fm->use_count)
+        del_fm(fm);
+}
+
 // copy_proc - setup the trapframe on the  process's kernel stack top and
 //           - setup the kernel entry point and stack of process
 static void copy_proc(struct pcb* proc, u64 stack, struct trapframe* tf) {
@@ -282,11 +321,22 @@ i32 do_fork(u64 stack, struct trapframe* tf, u32 clone_flag) {
     proc->parent = g_curr_proc;
     ASSERT(g_curr_proc->wait_state == WAIT_NONE);
 
-    if ((alloc_kernel_stack(proc)) == -E_NO_MEM) {
+    ret = alloc_kernel_stack(proc);
+    if (ret) {
         free(proc, sizeof(struct pcb));
         return ret;
     }
-    if ((copy_vmm(proc, clone_flag)) == -E_NO_MEM) {
+
+    ret = copy_fm(proc, clone_flag);
+    if (ret) {
+        free_kernel_stack(proc);
+        free(proc, sizeof(struct pcb));
+        return ret;
+    }
+
+    ret = copy_vmm(proc, clone_flag);
+    if (ret) {
+        put_fm(proc);
         free_kernel_stack(proc);
         free(proc, sizeof(struct pcb));
         return ret;
@@ -454,6 +504,8 @@ i32 do_exit(i32 errno) {
         }
         g_curr_proc->vmm = NULL;
     }
+
+    put_fm(g_curr_proc);
 
     g_curr_proc->state = PROC_ZOMBIE;
     g_curr_proc->exit_code = errno;
@@ -707,6 +759,10 @@ void init_proc() {
     extern u8 boot_stack[];
     g_idle_proc->kernel_stack = (u64) boot_stack;
     g_idle_proc->need_reschedule = true;
+    g_idle_proc->fm = init_fm();
+    if (!g_idle_proc->fm)
+        PANIC("init_fm for idle proc failed.");
+    g_idle_proc->fm->use_count++;
     strcpy(g_idle_proc->name, "idle");
 
     g_num_proc++;

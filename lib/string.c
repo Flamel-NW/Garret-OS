@@ -22,6 +22,15 @@ char* strcpy(char* dst, const char* src) {
     return dst;
 }
 
+char* strchr(const char* s, char c) {
+    while (*s != '\0') {
+        if (*s == c)
+            return (char*) s;
+        s++;
+    }
+    return NULL;
+}
+
 char* strrev(char* s) {
     u64 len = strlen(s);
     for (u64 i = 0; i < len / 2; i++) {

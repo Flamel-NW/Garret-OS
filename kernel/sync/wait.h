@@ -15,7 +15,6 @@ struct wait {
     TO_STRUCT(struct wait, member, (list))
 
 void init_wait(struct wait* wait, struct pcb* proc);
-void init_wait_queue(struct list* wait_queue);
 void add_wait_queue(struct list* wait_queue, struct wait* wait);
 void del_wait_queue(struct list* wait_queue, struct wait* wait);
 
@@ -23,8 +22,6 @@ struct wait* wait_queue_next(struct list* wait_queue, struct wait* wait);
 struct wait* wait_queue_prev(struct list* wait_queue, struct wait* wait);
 struct wait* wait_queue_first(struct list* wait_queue);
 struct wait* wait_queue_last(struct list* wait_queue);
-
-bool wait_queue_empty(struct list* wait_queue);
 
 void wakeup_wait(struct list* wait_queue, struct wait* wait, u32 wakeup_state, bool del);
 void wakeup_first(struct list* wait_queue, u32 wakeup_state, bool del);

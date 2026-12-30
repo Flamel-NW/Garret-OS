@@ -1,0 +1,214 @@
+#include "sysfile.h"
+
+#include "errno.h"
+#include "file.h"
+#include "pmm.h"
+#include "proc.h"
+#include "unistd.h"
+#include "vmm.h"
+#include "stat.h"
+#include "string.h"
+#include "dirent.h"
+#include "iobuf.h"
+#include "vfs.h"
+
+
+static i32 copy_path(struct vm_manager* vmm, char* dst, const char* src) {
+    u64 remaining = MAX_FILE_PATH_LEN + 1;
+
+    while (remaining) {
+        u64 len = PAGE_SIZE - get_offset((u64) src);
+        if (len > remaining)
+            len = remaining;
+        if (!check_vmm(vmm, (u64) src, len, false))
+            return -E_INVAL;
+
+        for (u64 i = 0; i < len; i++) {
+            char c = *src++;
+            *dst++ = c;
+            if (c == '\0')
+                return 0;
+        }
+        remaining -= len;
+    }
+    return -E_INVAL;
+}
+
+i32 do_open(const char* user_path, u32 open_flags) {
+    _Static_assert(MAX_FILE_PATH_LEN + 1 <= PAGE_SIZE, "path exceeds one page");
+
+    struct vm_manager* vmm = g_curr_proc->vmm;
+    if (!vmm || !user_path)
+        return -E_INVAL;
+
+    struct page* page = alloc_page();
+    if (!page)
+        return -E_NO_MEM;
+
+    char* path = (char*) page2va(page);
+    lock_vmm(vmm);
+    i32 ret = copy_path(vmm, path, user_path);
+    unlock_vmm(vmm);
+
+    if (!ret)
+        ret = open_file(path, open_flags);
+    free_page(page);
+    return ret;
+}
+
+i32 do_read(i32 fd, void* user_buf, u64 len) {
+    if (!len)
+        return 0;
+
+    struct vm_manager* vmm = g_curr_proc->vmm;
+    if (!vmm || !user_buf)
+        return -E_INVAL;
+    if (len > INT32_MAX)
+        return -E_TOO_BIG;
+
+    if (!check_fd_access(fd, true, false))
+        return -E_INVAL;
+
+    struct page* page = alloc_page();
+    if (!page)
+        return -E_NO_MEM;
+
+    u8* buf = (u8*) page2va(page);
+    u8* dst = (u8*) user_buf;
+    u64 total = 0;
+    i32 ret = 0;
+
+    while (total < len) {
+        u64 remaining = len - total;
+        u64 size = remaining < PAGE_SIZE ? remaining : PAGE_SIZE;
+        u64 copied;
+
+        ret = read_file(fd, buf, size, &copied);
+        if (!copied)
+            break;
+
+        ASSERT(copied <= size);
+        lock_vmm(vmm);
+        if (copy_to_user(vmm, dst + total, buf, copied))
+            total += copied;
+        else if (!ret)
+            ret = -E_INVAL;
+        unlock_vmm(vmm);
+
+        if (ret)
+            break;
+    }
+
+    free_page(page);
+    return total ? (i32) total : ret;
+}
+
+i32 do_write(i32 fd, const void* user_buf, u64 len) {
+    if (!len)
+        return 0;
+
+    struct vm_manager* vmm = g_curr_proc->vmm;
+    if (!vmm || !user_buf)
+        return -E_INVAL;
+    if (len > INT32_MAX)
+        return -E_TOO_BIG;
+
+    if (!check_fd_access(fd, false, true))
+        return -E_INVAL;
+
+    struct page* page = alloc_page();
+    if (!page)
+        return -E_NO_MEM;
+
+    u8* buf = (u8*) page2va(page);
+    const u8* src = (const u8*) user_buf;
+    u64 total = 0;
+    i32 ret = 0;
+
+    while (total < len) {
+        u64 remaining = len - total;
+        u64 size = remaining < PAGE_SIZE ? remaining : PAGE_SIZE;
+        u64 copied;
+
+        lock_vmm(vmm);
+        if (!copy_from_user(vmm, buf, src + total, size, false))
+            ret = -E_INVAL;
+        unlock_vmm(vmm);
+        if (ret)
+            break;
+
+        ret = write_file(fd, buf, size, &copied);
+        ASSERT(copied <= size);
+        total += copied;
+        if (ret || !copied)
+            break;
+    }
+
+    free_page(page);
+    return total ? (i32) total : ret;
+}
+
+i32 do_fstat(i32 fd, struct stat* user_stat) {
+    struct vm_manager* vmm = g_curr_proc->vmm;
+    if (!vmm || !user_stat)
+        return -E_INVAL;
+
+    struct stat stat;
+    memset(&stat, 0, sizeof(struct stat));
+    i32 ret = fstat_file(fd, &stat);
+    if (ret)
+        return ret;
+
+    lock_vmm(vmm);
+    if (!copy_to_user(vmm, user_stat, &stat, sizeof(struct stat)))
+        ret = -E_INVAL;
+    unlock_vmm(vmm);
+
+    return ret;
+}
+
+i32 do_getcwd(char* user_buf, u64 len) {
+    struct vm_manager* vmm = g_curr_proc->vmm;
+    if (!vmm || !user_buf || !len)
+        return -E_INVAL;
+
+    i32 ret = -E_INVAL;
+    lock_vmm(vmm);
+    if (check_vmm(vmm, (u64) user_buf, len, true)) {
+        struct iobuf iob;
+        init_iobuf(&iob, user_buf, len, 0);
+        ret = get_curr_dir_path(&iob);
+    }
+    unlock_vmm(vmm);
+
+    return ret;
+}
+
+i32 do_get_dir_entry(i32 fd, struct dirent* user_dirent) {
+    struct vm_manager* vmm = g_curr_proc->vmm;
+    if (!vmm || !user_dirent)
+        return -E_INVAL;
+
+    struct dirent dirent;
+    memset(&dirent, 0, sizeof(struct dirent));
+    i32 ret = 0;
+
+    lock_vmm(vmm);
+    if (!copy_from_user(vmm, &dirent.offset, &user_dirent->offset,
+            sizeof(dirent.offset), true))
+        ret = -E_INVAL;
+    unlock_vmm(vmm);
+    if (ret)
+        return ret;
+
+    ret = get_file_dir_entry(fd, &dirent);
+    if (ret)
+        return ret;
+
+    lock_vmm(vmm);
+    if (!copy_to_user(vmm, user_dirent, &dirent, sizeof(struct dirent)))
+        ret = -E_INVAL;
+    unlock_vmm(vmm);
+
+    return ret;
+}

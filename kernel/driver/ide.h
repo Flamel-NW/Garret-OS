@@ -11,7 +11,7 @@
 #define MAX_IDE         4
 
 #define DEV_SWAP        1
-#define DEV_DISK0       2
+#define DEV_DISK       2
 
 struct ide_device {
     bool is_valid;          // whether the device is available

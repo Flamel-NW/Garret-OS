@@ -10,6 +10,7 @@
 #include "stdio.h"
 #include "stdlib.h"
 #include "swap.h"
+#include "string.h"
 
 
 struct vm_manager* g_test_vmm;
@@ -345,4 +346,32 @@ bool check_vmm(struct vm_manager* vmm, u64 addr, u64 len, bool write) {
     } else {
         return kernel_access(addr, addr + len);
     }
+}
+
+bool copy_from_user(struct vm_manager* vmm, void* dst, const void* src, u64 len, bool writable) {
+    if (!len)
+        return true;
+    if (!vmm || !g_curr_proc || vmm != g_curr_proc->vmm || !dst)
+        return false;
+
+    if (!check_vmm(vmm, (u64) src, len, false))
+        return false;
+    if (writable && !check_vmm(vmm, (u64) src, len, true))
+        return false;
+
+    memcpy(dst, src, len);
+    return true;
+}
+
+bool copy_to_user(struct vm_manager* vmm, void* dst, const void* src, u64 len) {
+    if (!len)
+        return true;
+    if (!vmm || !g_curr_proc || vmm != g_curr_proc->vmm || !src)
+        return false;
+
+    if (!check_vmm(vmm, (u64) dst, len, true))
+        return false;
+
+    memcpy(dst, src, len);
+    return true;
 }

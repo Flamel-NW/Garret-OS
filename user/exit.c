@@ -2,7 +2,7 @@
 #include "stdio.h"
 #include "assert.h"
 
-#define MAGIC 0x10384
+#define MAGIC   (-0x10384)
 
 i32 main() {
     i32 pid;
@@ -24,7 +24,7 @@ i32 main() {
     ASSERT(pid > 0);
     putstr("I am the parent, waiting now..\n");
 
-    u64 code = 0;
+    i32 code = 0;
     ASSERT(sys_wait(pid, &code) == 0 && code == MAGIC);
     ASSERT(sys_wait(pid, &code) != 0 && sys_wait(0, NULL) != 0);
     putstr("waitpid "); put_i64(pid, 10); putstr(" ok.\n");

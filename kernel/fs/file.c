@@ -1,0 +1,428 @@
+#include "file.h"
+
+#include "fs.h"
+#include "assert.h"
+#include "inode.h"
+#include "vfs.h"
+#include "errno.h"
+#include "proc.h"
+#include "sem.h"
+#include "unistd.h"
+#include "stat.h"
+#include "iobuf.h"
+#include "dirent.h"
+
+
+void init_fd_array(struct file* fd_array) {
+    for (u64 i = 0; i < MAX_FD_COUNT; i++) {
+        struct file* file = &fd_array[i];
+        file->state = FD_NONE;
+        file->fd = (i32) i;
+        file->open_count = 0;
+    }
+}
+
+// 调用方持有 fm->sem
+static i32 alloc_fd_entry(i32 fd, struct file** file_store) {
+    struct file_manager* fm = g_curr_proc->fm;
+    ASSERT(fm != NULL && fm->use_count > 0);
+
+    if (fd != FD_AUTO && (fd < 0 || (u64) fd >= MAX_FD_COUNT))
+        return -E_INVAL;
+
+    struct file* file = NULL;
+    if (fd == FD_AUTO) {
+        for (u64 i = 0; i < MAX_FD_COUNT; i++) {
+            if (fm->fd_array[i].state == FD_NONE) {
+                file = &fm->fd_array[i];
+                break;
+            }
+        }
+    } else if (fm->fd_array[fd].state == FD_NONE) {
+        file = &fm->fd_array[fd];
+    }
+
+    if (!file)
+        return fd == FD_AUTO ? -E_MAX_OPEN : -E_BUSY;
+
+    ASSERT(file->open_count == 0);
+    file->state = FD_INIT;
+    file->node = NULL;
+    *file_store = file;
+    return 0;
+}
+
+void open_fd_entry(struct file* file) {
+    ASSERT(file->state == FD_INIT && file->node != NULL);
+    file->state = FD_OPENED;
+    file->open_count++;
+}
+
+static void free_fd_entry(struct file* file) {
+    ASSERT(file->state == FD_INIT || file->state == FD_CLOSED);
+    ASSERT(file->open_count == 0);
+
+    if (file->state == FD_CLOSED)
+        close_vfs_file(file->node);
+    file->state = FD_NONE;
+}
+
+static void acquire_fd_entry(struct file* file) {
+    ASSERT(file->state == FD_OPENED);
+    file->open_count++;
+}
+
+static void release_fd_entry(struct file* file) {
+    ASSERT(file->state == FD_OPENED || file->state == FD_CLOSED);
+    ASSERT(file->open_count > 0);
+
+    file->open_count--;
+    if (!file->open_count)
+        free_fd_entry(file);
+}
+
+void close_fd_entry(struct file* file) {
+    ASSERT(file->state == FD_OPENED);
+
+    file->state = FD_CLOSED;
+    release_fd_entry(file);
+}
+
+void dup_fd_entry(struct file* from, struct file* to) {
+    ASSERT(from->state == FD_OPENED && to->state == FD_INIT);
+
+    to->offset = from->offset;
+    to->readable = from->readable;
+    to->writable = from->writable;
+
+    struct inode* node = from->node;
+    inc_inode_ref_count(node);
+    inc_inode_open_count(node);
+
+    to->node = node;
+    open_fd_entry(to);
+}
+
+// 调用方持有 fm->sem，查找成功后不增加 open_count
+static i32 get_fd_entry(i32 fd, struct file** file_store) {
+    struct file_manager* fm = g_curr_proc->fm;
+    ASSERT(fm != NULL && fm->use_count > 0);
+
+    if (fd < 0 || (u64) fd >= MAX_FD_COUNT)
+        return -E_INVAL;
+
+    struct file* file = &fm->fd_array[fd];
+    if (file->state != FD_OPENED || file->fd != fd)
+        return -E_INVAL;
+
+    *file_store = file;
+    return 0;
+}
+
+bool check_fd_access(i32 fd, bool readable, bool writable) {
+    struct file_manager* fm = g_curr_proc->fm;
+    struct file* file;
+
+    down(&fm->sem);
+    bool ret = get_fd_entry(fd, &file) == 0 &&
+               (!readable || file->readable) &&
+               (!writable || file->writable);
+    up(&fm->sem);
+    return ret;
+}
+
+i32 open_file(char* path, u32 open_flags) {
+    u32 mode = open_flags & O_ACCMODE;
+    if (mode != O_RDONLY && mode != O_WRONLY && mode != O_RDWR)
+        return -E_INVAL;
+
+    bool readable = mode != O_WRONLY;
+    bool writable = mode != O_RDONLY;
+
+    struct file_manager* fm = g_curr_proc->fm;
+    struct file* file;
+
+    down(&fm->sem);
+    i32 ret = alloc_fd_entry(FD_AUTO, &file);
+    up(&fm->sem);
+    if (ret)
+        return ret;
+
+    struct inode* node;
+    ret = open_vfs_file(path, open_flags, &node);
+    if (ret) {
+        down(&fm->sem);
+        free_fd_entry(file);
+        up(&fm->sem);
+        return ret;
+    }
+
+    file->offset = 0;
+    if (open_flags & O_APPEND) {
+        struct stat stat;
+        ret = fstat_inode(node, &stat);
+        if (ret || stat.st_size > INT64_MAX) {
+            close_vfs_file(node);
+            down(&fm->sem);
+            free_fd_entry(file);
+            up(&fm->sem);
+            return ret ? ret : -E_TOO_BIG;
+        }
+        file->offset = (i64) stat.st_size;
+    }
+
+    down(&fm->sem);
+    file->node = node;
+    file->readable = readable;
+    file->writable = writable;
+    open_fd_entry(file);
+    i32 fd = file->fd;
+    up(&fm->sem);
+
+    return fd;
+}
+
+i32 close_file(i32 fd) {
+    struct file_manager* fm = g_curr_proc->fm;
+    struct file* file;
+
+    down(&fm->sem);
+    i32 ret = get_fd_entry(fd, &file);
+    if (!ret)
+        close_fd_entry(file);
+    up(&fm->sem);
+    return ret;
+}
+
+i32 read_file(i32 fd, void* base, u64 len, u64* copied) {
+    if (!copied)
+        return -E_INVAL;
+
+    *copied = 0;
+    if (len && !base)
+        return -E_INVAL;
+
+    struct file_manager* fm = g_curr_proc->fm;
+    struct file* file;
+
+    down(&fm->sem);
+    i32 ret = get_fd_entry(fd, &file);
+    if (ret || !file->readable) {
+        up(&fm->sem);
+        return ret ? ret : -E_INVAL;
+    }
+
+    acquire_fd_entry(file);
+    i64 offset = file->offset;
+    up(&fm->sem);
+
+    struct iobuf iob;
+    init_iobuf(&iob, base, len, (u64) offset);
+    ret = read_inode(file->node, &iob);
+
+    u64 used = iobuf_used(&iob);
+    *copied = used;
+
+    down(&fm->sem);
+    if (file->state == FD_OPENED) {
+        if (file->offset >= 0 && used <= (u64) (INT64_MAX - file->offset))
+            file->offset += (i64) used;
+        else if (!ret)
+            ret = -E_TOO_BIG;
+    }
+    release_fd_entry(file);
+    up(&fm->sem);
+
+    return ret;
+}
+
+i32 write_file(i32 fd, void* base, u64 len, u64* copied) {
+    if (!copied)
+        return -E_INVAL;
+
+    *copied = 0;
+    if (len && !base)
+        return -E_INVAL;
+
+    struct file_manager* fm = g_curr_proc->fm;
+    struct file* file;
+
+    down(&fm->sem);
+    i32 ret = get_fd_entry(fd, &file);
+    if (ret || !file->writable) {
+        up(&fm->sem);
+        return ret ? ret : -E_INVAL;
+    }
+
+    acquire_fd_entry(file);
+    i64 offset = file->offset;
+    up(&fm->sem);
+
+    struct iobuf iob;
+    init_iobuf(&iob, base, len, (u64) offset);
+    ret = write_inode(file->node, &iob);
+
+    u64 used = iobuf_used(&iob);
+    *copied = used;
+
+    down(&fm->sem);
+    if (file->state == FD_OPENED) {
+        if (file->offset >= 0 && used <= (u64) (INT64_MAX - file->offset))
+            file->offset += (i64) used;
+        else if (!ret)
+            ret = -E_TOO_BIG;
+    }
+    release_fd_entry(file);
+    up(&fm->sem);
+
+    return ret;
+}
+
+i32 seek_file(i32 fd, i64 offset, i32 whence) {
+    if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END)
+        return -E_INVAL;
+
+    struct file_manager* fm = g_curr_proc->fm;
+    struct file* file;
+
+    down(&fm->sem);
+    i32 ret = get_fd_entry(fd, &file);
+    if (ret) {
+        up(&fm->sem);
+        return ret;
+    }
+
+    acquire_fd_entry(file);
+    i64 base = whence == SEEK_CUR ? file->offset : 0;
+    up(&fm->sem);
+
+    if (whence == SEEK_END) {
+        struct stat stat;
+        ret = fstat_inode(file->node, &stat);
+        if (!ret && stat.st_size > INT64_MAX)
+            ret = -E_TOO_BIG;
+        if (!ret)
+            base = (i64) stat.st_size;
+    }
+
+    if (!ret) {
+        if (base < 0 || offset < -base)
+            ret = -E_INVAL;
+        else if (offset > INT64_MAX - base)
+            ret = -E_TOO_BIG;
+        else {
+            offset += base;
+            ret = try_seek_inode(file->node, offset);
+        }
+    }
+
+    down(&fm->sem);
+    if (!ret && file->state == FD_OPENED)
+        file->offset = offset;
+    release_fd_entry(file);
+    up(&fm->sem);
+
+    return ret;
+}
+
+i32 fstat_file(i32 fd, struct stat* stat) {
+    if (!stat)
+        return -E_INVAL;
+
+    struct file_manager* fm = g_curr_proc->fm;
+    struct file* file;
+
+    down(&fm->sem);
+    i32 ret = get_fd_entry(fd, &file);
+    if (ret || !file->node->ops->fstat) {
+        up(&fm->sem);
+        return ret ? ret : -E_UNIMP;
+    }
+
+    acquire_fd_entry(file);
+    up(&fm->sem);
+
+    ret = fstat_inode(file->node, stat);
+
+    down(&fm->sem);
+    release_fd_entry(file);
+    up(&fm->sem);
+
+    return ret;
+}
+
+i32 fsync_file(i32 fd) {
+    struct file_manager* fm = g_curr_proc->fm;
+    struct file* file;
+
+    down(&fm->sem);
+    i32 ret = get_fd_entry(fd, &file);
+    if (ret || !file->node->ops->fsync) {
+        up(&fm->sem);
+        return ret ? ret : -E_UNIMP;
+    }
+
+    acquire_fd_entry(file);
+    up(&fm->sem);
+
+    ret = fsync_inode(file->node);
+
+    down(&fm->sem);
+    release_fd_entry(file);
+    up(&fm->sem);
+
+    return ret;
+}
+
+i32 get_file_dir_entry(i32 fd, struct dirent* dirent) {
+    if (!dirent || dirent->offset < 0)
+        return -E_INVAL;
+
+    struct file_manager* fm = g_curr_proc->fm;
+    struct file* file;
+
+    down(&fm->sem);
+    i32 ret = get_fd_entry(fd, &file);
+    if (ret || !file->node->ops->get_dir_entry) {
+        up(&fm->sem);
+        return ret ? ret : -E_UNIMP;
+    }
+
+    acquire_fd_entry(file);
+    up(&fm->sem);
+
+    struct iobuf iob;
+    init_iobuf(&iob, dirent->name, sizeof(dirent->name), (u64) dirent->offset);
+    ret = get_inode_dir_entry(file->node, &iob);
+    if (!ret) {
+        u64 used = iobuf_used(&iob);
+        if (used > (u64) (INT64_MAX - dirent->offset))
+            ret = -E_TOO_BIG;
+        else
+            dirent->offset += (i64) used;
+    }
+
+    down(&fm->sem);
+    release_fd_entry(file);
+    up(&fm->sem);
+
+    return ret;
+}
+
+i32 dup_file(i32 from_fd, i32 to_fd) {
+    struct file_manager* fm = g_curr_proc->fm;
+    struct file* from_file;
+    struct file* to_file;
+
+    down(&fm->sem);
+    i32 ret = get_fd_entry(from_fd, &from_file);
+    if (!ret)
+        ret = alloc_fd_entry(to_fd, &to_file);
+    if (!ret) {
+        dup_fd_entry(from_file, to_file);
+        ret = to_file->fd;
+    }
+    up(&fm->sem);
+
+    return ret;
+}

@@ -1,0 +1,18 @@
+#ifndef __KERNEL_FS_SYSFILE_H__
+#define __KERNEL_FS_SYSFILE_H__
+
+#include "defs.h"
+
+
+struct stat;
+struct dirent;
+
+i32 do_open(const char* user_path, u32 open_flags);
+i32 do_read(i32 fd, void* user_buf, u64 len);
+i32 do_write(i32 fd, const void* user_buf, u64 len);
+i32 do_fstat(i32 fd, struct stat* user_stat);
+
+i32 do_getcwd(char* user_buf, u64 len);
+i32 do_get_dir_entry(i32 fd, struct dirent* user_dirent);
+
+#endif // __KERNEL_FS_SYSFILE_H__

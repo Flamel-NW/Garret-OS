@@ -1,0 +1,32 @@
+#ifndef __KERNEL_FS_VFS_H__
+#define __KERNEL_FS_VFS_H__
+
+#include "defs.h"
+
+struct inode;
+struct fs;
+struct iobuf;
+
+void init_vfs();
+void init_vfs_dev_list();
+
+i32 add_vfs_dev(const char* name, struct inode* node, bool mountable);
+
+i32 get_dev_root(const char* name, struct inode** node_store);
+const char* get_dev_name(struct fs* fs);
+
+i32 change_dir(char* path);
+i32 get_curr_dir(struct inode** dir_store);
+i32 set_curr_dir(struct inode* dir);
+i32 get_curr_dir_path(struct iobuf* iob);
+
+i32 lookup_path(char* path, struct inode** node_store);
+i32 lookup_parent(char* path, struct inode** node_store, char** sub_path_store);
+
+i32 open_vfs_file(char* path, u32 open_flags, struct inode** node_store);
+i32 close_vfs_file(struct inode* node);
+
+i32 get_bootfs(struct inode** node_store);
+i32 set_bootfs(char* fs_name);
+
+#endif // __KERNEL_FS_VFS_H__

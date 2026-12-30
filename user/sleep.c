@@ -18,7 +18,7 @@ i32 main() {
     if (!pid)
         sleep(pid);
 
-    u64 code;
+    i32 code;
     ASSERT(sys_wait(pid, &code) == 0 && code == 0);
     putstr("use "); put_i64(sys_gettime() - time, 10); putstr(" msecs.\n");
 
