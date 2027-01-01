@@ -4,7 +4,7 @@
 #include "defs.h"
 
 // Kernel thread syscall magic number - used to identify kernel thread syscalls via ebreak
-#define EBREAK_MAGIC    0x7FF // Random magic number for ebreak-based syscalls (12-bit immediate: 2047)
+#define EBREAK_MAGIC    0x69F   // Random magic number for ebreak-based syscalls (12-bit immediate: 1695)
 
 
 // General Purpose Registers

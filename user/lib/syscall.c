@@ -96,6 +96,10 @@ i32 sys_getcwd(char* buf, u64 len) {
     return syscall(SYS_GETCWD, (u64) buf, len, 0, 0, 0);
 }
 
+i32 sys_unlink(const char* path) {
+    return syscall(SYS_UNLINK, (u64) path, 0, 0, 0, 0);
+}
+
 i32 sys_get_dir_entry(i32 fd, struct dirent* dirent) {
     return syscall(SYS_GET_DIR_ENTRY, fd, (u64) dirent, 0, 0, 0);
 }

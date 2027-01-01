@@ -60,7 +60,7 @@
 #define KERNEL_BEGIN_PA     0x80200000
 #define KERNEL_BEGIN_VA     (KERNEL_BEGIN_PA + VA_PA_OFFSET)
 
-#define KERNEL_END_PA       0x82000000
+#define KERNEL_END_PA       0x84000000
 #define KERNEL_END_VA       (KERNEL_END_PA + VA_PA_OFFSET)
 
 // VA_PA_OFFSET is NOT valid now

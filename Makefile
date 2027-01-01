@@ -24,6 +24,9 @@ QEMU_DEBUG_FLAGS := -s -S -monitor telnet:127.0.0.1:1235,server,nowait
 
 TARGET := Garret-OS
 
+PYTHON ?= python3
+IFAT_IMAGE := ifat.img
+
 INCLUDE := -I lib \
 		   -I kernel/lib \
 		   -I kernel/debug \
@@ -41,8 +44,11 @@ SSRCS := $(filter-out user/%, $(wildcard */*.S */*/*.S))
 OBJS := $(CSRCS:.c=.o) $(SSRCS:.S=.o)
 
 UBINS := $(wildcard user/*.out)
-DEFAULT_UBIN := user/hello.out
-LINK_UBINS := $(if $(UBINS),$(UBINS),$(DEFAULT_UBIN))
+ifeq ($(UBINS),)
+UBINS := user/hello.out
+endif
+
+TEST ?= $(basename $(notdir $(firstword $(UBINS))))
 
 .PHONY: clean qemu debug lib touch
 
@@ -51,10 +57,16 @@ build-%:
 	$(V)$(MAKE) -C user $*.out
 	$(V)sed -i -E "s#target modules add user/[^\" ]+\\.out#target modules add user/$*.out#g" .vscode/launch.json
 	$(V)sed -i -E "s#target modules load --file user/[^\" ]+\\.out --slide 0x0#target modules load --file user/$*.out --slide 0x0#g" .vscode/launch.json
-	$(V)$(MAKE) "DEFS+=-DTEST=$*"
+	$(V)$(MAKE) $(TARGET) TEST=$*
 
-$(TARGET) : $(OBJS) $(LINK_UBINS)
-	$(LD) $(LD_FLAGS) $(LD_SCRIPT) -o $@ $(OBJS) --format=binary $(LINK_UBINS) --format=default
+$(TARGET) : $(OBJS) $(IFAT_IMAGE)
+	$(LD) $(LD_FLAGS) $(LD_SCRIPT) -o $@ $(OBJS) \
+		--format=binary $(IFAT_IMAGE) --format=default
+
+kernel/proc/proc.o : CFLAGS += -DTEST='"$(TEST)"'
+
+$(IFAT_IMAGE) : tools/mkifat.py $(UBINS) Makefile
+	$(V)$(PYTHON) $< $@ $(UBINS)
 	
 user/hello.out:
 	$(V)$(MAKE) -C user hello.out
@@ -69,7 +81,7 @@ debug : $(TARGET)
 
 clean :
 	$(V)$(MAKE) -C user clean
-	rm -f $(OBJS) $(TARGET)
+	rm -f $(OBJS) $(TARGET) $(IFAT_IMAGE)
 
 %.o : %.c
 	$(CC) $(CFLAGS) $(INCLUDE) -o $@ -c $<

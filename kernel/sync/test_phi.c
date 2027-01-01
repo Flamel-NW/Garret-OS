@@ -3,6 +3,7 @@
 
 #include "proc.h"
 #include "string.h"
+#include "pmm.h"
 
 #define NUM_PHI     5                               // 哲学家数量
 #define THINKING    0                               // 哲学家正在思考
@@ -270,4 +271,6 @@ void test_phi_cond() {
         strcpy(get_proc(pids[phi])->name, "phi_proc_cond");
     }
     test_phi_end(pids);
+    free(g_phi_monitor.cond, sizeof(struct cond) * NUM_PHI);
+    g_phi_monitor.cond = NULL;
 }

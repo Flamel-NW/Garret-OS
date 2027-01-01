@@ -9,7 +9,7 @@
 
 
 static i32 dev_open(struct inode* node, u32 open_flags) {
-    if (open_flags & (O_CREAT | O_TRUNC | O_EXCL | O_APPEND))
+    if (open_flags & (O_CREATE | O_TRUNC | O_EXCL | O_APPEND))
         return -E_INVAL;
 
     struct device* dev = inode2dev(node);

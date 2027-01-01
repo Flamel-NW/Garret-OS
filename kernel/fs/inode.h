@@ -2,15 +2,18 @@
 #define __KERNEL_FS_INODE_H__
 
 #include "defs.h"
+
 #include "dev.h"
 #include "assert.h"
+#include "ifat.h"
 
 struct inode;
 struct iobuf;
 struct stat;
 
 #define INODE_OPS_MAGIC     0x8c4ba476ULL
-#define INODE_DEV           0x1234
+#define INODE_DEV           1
+#define INODE_IFAT          2
 #define MAX_INODE_COUNT     0x10000
 
 struct inode_ops {
@@ -35,6 +38,7 @@ struct inode_ops {
     i32 (*truncate) (struct inode* node, i64 len);
 
     i32 (*create) (struct inode* node, const char* name, bool excl, struct inode** node_store);
+    i32 (*unlink) (struct inode* node, const char* name);
     i32 (*lookup) (struct inode* node, char* path, struct inode** node_store);
 
     i32 (*ioctl) (struct inode* node, i32 op, void* data);
@@ -43,6 +47,7 @@ struct inode_ops {
 struct inode {
     union {
         struct device dev;
+        struct ifat_inode ifat;
     } info;
 
     u32 type;                       // inode type
@@ -59,6 +64,11 @@ static inline bool check_inode_type(struct inode* node, u32 type) {
 static inline struct device* inode2dev(struct inode* node) {
     ASSERT(check_inode_type(node, INODE_DEV));
     return &node->info.dev;
+}
+
+static inline struct ifat_inode* inode2ifat(struct inode* node) {
+    ASSERT(check_inode_type(node, INODE_IFAT));
+    return &node->info.ifat;
 }
 
 struct inode* alloc_inode(u32 type);
@@ -150,6 +160,12 @@ static inline i32 create_inode(struct inode* node, const char* name,
     check_inode(node);
     ASSERT(node->ops->create != NULL);
     return node->ops->create(node, name, excl, node_store);
+}
+
+static inline i32 unlink_inode(struct inode* node, const char* name) {
+    check_inode(node);
+    ASSERT(node->ops->unlink != NULL);
+    return node->ops->unlink(node, name);
 }
 
 static inline i32 lookup_inode(struct inode* node, char* path, struct inode** node_store) {

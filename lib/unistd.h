@@ -1,6 +1,8 @@
 #ifndef __LIB_UNISTD_H__
 #define __LIB_UNISTD_H__
 
+#include "defs.h"
+
 // syscall number
 #define SYS_EXIT            1
 #define SYS_FORK            2
@@ -28,6 +30,7 @@
 #define SYS_FSTAT           110
 #define SYS_FSYNC           111
 #define SYS_GETCWD          121
+#define SYS_UNLINK          122
 #define SYS_GET_DIR_ENTRY   128
 #define SYS_DUP             130
 
@@ -42,12 +45,12 @@
 #define O_RDWR              2           // read and write
 #define O_ACCMODE           3           // access mode mask
 
-#define O_CREAT             0x00000004  // create file if it does not exist
-#define O_EXCL              0x00000008  // fail if O_CREAT and file exists
+#define O_CREATE            0x00000004  // create file if it does not exist
+#define O_EXCL              0x00000008  // fail if O_CREATE and file exists
 #define O_TRUNC             0x00000010  // truncate file upon open
 #define O_APPEND            0x00000020  // append on each write
 
-#define FD_AUTO             (-0x9527)   // use the first free fd
+#define FD_AUTO             INT32_MIN   // use the first free fd
 
 /* VFS seek modes */
 #define SEEK_SET            0           // relative to the beginning of the file

@@ -28,5 +28,6 @@
 #define E_MAX_OPEN          22      // Too Many Files are Open
 #define E_EXISTS            23      // File/Directory Already Exists
 #define E_NOT_EMPTY         24      // Directory is Not Empty
+#define E_NO_SPACE          25      // No space left on device
 
 #endif // __LIB_ERRNO_H__

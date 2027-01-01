@@ -61,6 +61,9 @@ struct vm_manager* init_vmm();
 // del_vmm - free vmm and vmm internal fields
 void del_vmm(struct vm_manager* vmm);
 
+// 回收使用启动页表的虚拟内存自测资源。
+void del_test_vmm(struct vm_manager* vmm);
+
 struct vm_area* init_vma(u64 vm_start, u64 vm_end, u32 vm_flags);
 
 // add_vma - insert vma in vmm's vma_list

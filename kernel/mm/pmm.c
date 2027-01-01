@@ -24,7 +24,7 @@ u64 g_num_qemu_pages = DRAM_BEGIN_PA / PAGE_SIZE;
 u64 g_num_kernel_pages;
 
 // amount of free pages
-u64 g_num_free_pages = (USER_END - USER_BEGIN) / PAGE_SIZE;
+u64 g_num_free_pages = (DRAM_END_PA - KERNEL_END_PA) / PAGE_SIZE;
 
 // physical memory management
 static const struct pm_manager* g_pm_manager;
@@ -57,7 +57,7 @@ struct page* alloc_pages(u64 n) {
         }
         local_intr_restore(intr_flag);
 
-        if (page || !g_swap_init_flag)
+        if (page || n > 1 || !g_swap_init_flag || !g_test_vmm)
             break;
         
         //页不够了 就要换出点空
@@ -94,12 +94,18 @@ static void init_page() {
     extern u8 end[];
 
     g_pages = (struct page*) roundup((u64) end, PAGE_SIZE);
+    g_num_kernel_pages = (KERNEL_END_PA - DRAM_BEGIN_PA) / PAGE_SIZE;
 
-    g_num_kernel_pages = (KERNEL_END_VA - DRAM_BEGIN_VA) / PAGE_SIZE;
-    for (u64 i = 0; i < g_num_qemu_pages + g_num_kernel_pages; i++)
-        g_pages[i].flags |= PAGE_RESERVED;
+    // g_pages 按绝对物理页号索引，包含 DRAM 起始地址之前的页号。
+    u64 num_reserved = g_num_qemu_pages + g_num_kernel_pages;
+    u64 num_pages = num_reserved + g_num_free_pages;
+    u64 size = num_pages * sizeof(*g_pages);
+    ASSERT(kernel_access((u64) g_pages, (u64) g_pages + size));
 
-    init_memmap(&g_pages[g_num_qemu_pages + g_num_kernel_pages], g_num_free_pages);
+    for (u64 i = 0; i < num_pages; i++)
+        g_pages[i].flags = i < num_reserved ? PAGE_RESERVED : 0;
+
+    init_memmap(&g_pages[num_reserved], g_num_free_pages);
 }
 
 // get_page - get related page struct for addr using a gpte
@@ -178,19 +184,30 @@ void del_range(pte_t* p_gpt, u64 start, u64 end) {
     } while(start && start < end);
 }
 
+// 仅用于销毁地址空间，调用前已解除所有用户页映射。
 void free_range(pte_t* p_gpt, u64 start, u64 end) {
     ASSERT(start % PAGE_SIZE == 0 && end % PAGE_SIZE == 0);
     ASSERT(user_access(start, end));
 
-    start = rounddown(start, PAGE_SIZE);
-    do {
-        i32 index = get_gptx(start);
-        if (p_gpt[index] & PTE_V) {
-            free_page(pte2page(p_gpt[index]));
-            p_gpt[index] = 0;
+    for (u64 i = get_gptx(start); i <= get_gptx(end - 1); i++) {
+        pte_t gpte = p_gpt[i];
+        if (!(gpte & PTE_V))
+            continue;
+
+        ASSERT(!(gpte & (PTE_R | PTE_W | PTE_X)));
+        pte_t* p_mpt = (pte_t*) pte2va(gpte);
+        for (u64 j = 0; j < PT_SIZE; j++) {
+            pte_t mpte = p_mpt[j];
+            if (!(mpte & PTE_V))
+                continue;
+
+            ASSERT(!(mpte & (PTE_R | PTE_W | PTE_X)));
+            p_mpt[j] = 0;
+            free_page(pte2page(mpte));
         }
-        start += PT_SIZE;
-    } while (start && start < end);
+        p_gpt[i] = 0;
+        free_page(pte2page(gpte));
+    }
 }
 
 // copy_range - copy content of memory (start, end) of one process A to another process B
@@ -284,7 +301,7 @@ void* malloc(u64 n) {
     u64 num_pages = (roundup(n, PAGE_SIZE)) >> PAGE_SHIFT;
     ASSERT(num_pages > 0 && num_pages < g_num_free_pages);
     struct page* page = alloc_pages(num_pages);
-    return (void*) page2va(page);
+    return page ? (void*) page2va(page) : NULL;
 }
 
 void free(void* ptr, u64 n) {

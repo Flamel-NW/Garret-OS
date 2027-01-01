@@ -6,8 +6,11 @@
 #include "sem.h"
 #include "file.h"
 #include "memlayout.h"
+#include "assert.h"
+#include "ifat.h"
 
 #define FS_SFS          0
+#define FS_IFAT         1
 #define FD_BUF_SIZE     (PAGE_SIZE - sizeof(struct file_manager))
 #define MAX_FD_COUNT    (FD_BUF_SIZE / sizeof(struct file))
 
@@ -15,6 +18,10 @@
 struct inode;
 
 struct fs {
+    union {
+        struct ifat_fs ifat;
+    } info;
+
     u32 type;           // filesystem type
 
     i32 (*sync) (struct fs* fs);
@@ -29,6 +36,11 @@ struct file_manager {
     u32 use_count;              // number of processes sharing this table
     struct semaphore sem;       // protect curr_dir and fd_array
 };
+
+static inline struct ifat_fs* fs2ifat(struct fs* fs) {
+    ASSERT(fs != NULL && fs->type == FS_IFAT);
+    return &fs->info.ifat;
+}
 
 void init_fs();
 struct fs* alloc_fs(u32 type);

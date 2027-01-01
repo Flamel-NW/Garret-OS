@@ -3,7 +3,13 @@
 
 #include "defs.h"
 
-#define ELF_MAGIC   0x464C457FU
+#define ELF_MAGIC       0x464C457FU
+
+#define ELF_CLASS_64    2       // 64-bit ELF
+#define ELF_DATA_LSB    1       // little endian
+#define ELF_EV_CURRENT  1       // current ELF version
+#define ELF_ET_EXEC     2       // executable file
+#define ELF_EM_RISCV    243     // RISC-V
 
 // file header
 struct elf_header {
@@ -16,8 +22,9 @@ struct elf_header {
     u64 e_phoff;       // file position of program header or 0
     u64 e_shoff;       // file position of section header or 0
     u32 e_flags;       // architecture-specific flags, usually 0
-    u32 e_phentsize;   // sizeof an entry in program header or 0
-    u16 e_phnum;       // number of entries in section header
+    u16 e_ehsize;      // ELF header size in bytes
+    u16 e_phentsize;   // size of one program header
+    u16 e_phnum;       // number of program header entries
     u16 e_shentsize;   // size of an entry in section header
     u16 e_shnum;       // number of entries in section header or 0
     u16 e_shstrndx;    // section number that contains section name strings

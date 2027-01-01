@@ -12,6 +12,7 @@
 #include "monitor.h"
 #include "fs.h"
 #include "vfs.h"
+#include "stat.h"
 
 #define HASH_SHIFT      10
 #define HASH_LIST_SIZE  (1 << 10)
@@ -50,37 +51,24 @@ void kernel_proc_entry();
 // switch.S
 void switch_proc(struct context* from, struct context* to);
 
-static u64 kernel_execve(const char* name, u8* binary, u64 size) {
+static i32 kernel_execve(const char* path) {
     putstr("kernel_execve: pid = "); put_i64(g_curr_proc->pid, 10);
-    putstr(", name = \""); putstr(name); putstr("\"\n");
+    putstr(", path = \""); putstr(path); putstr("\"\n");
 
-    u64 ret = 0;
-    u64 len = strlen(name);
-    __asm__ volatile (
-        "li a0, %1\n"
-        "ld a1, %2\n"
-        "ld a2, %3\n"
-        "ld a3, %4\n"
-        "ld a4, %5\n"
-        "li a7, %6\n"
-        "ebreak\n"
-        "sd a0, %0\n"
-        : "=m" (ret)
-        : "i" (SYS_EXEC), "m" (name), "m" (len), "m" (binary), "m" (size), "i" (EBREAK_MAGIC)
-        : "memory"
-    );
-    putstr("ret = "); put_u64(ret, 10); putch('\n');
-    return ret;
+    u64 len = strlen(path);
+
+    register u64 a0 __asm__ ("a0") = SYS_EXEC;
+    register u64 a1 __asm__ ("a1") = (u64) path;
+    register u64 a2 __asm__ ("a2") = len;
+    register u64 a7 __asm__ ("a7") = EBREAK_MAGIC;
+
+    __asm__ volatile ("c.ebreak"
+        : "+r" (a0)
+        : "r" (a1), "r" (a2), "r" (a7)
+        : "memory");
+
+    return (i32) a0;
 }
-
-#define KERNEL_EXECVE_TEST(x) KERNEL_EXECVE(x)
-
-#define KERNEL_EXECVE(x) ({                                         \
-    extern u8 _binary_user_##x##_out_start[],                       \
-        _binary_user_##x##_out_size[];                              \
-    kernel_execve(#x, _binary_user_##x##_out_start,                 \
-        (u64) _binary_user_##x##_out_size);                         \
-})
 
 // set_links - set the relation links of proc
 static void set_links(struct pcb* proc) {
@@ -368,12 +356,13 @@ i32 kernel_proc(i32 (*func) (void *), void* arg, u32 clone_flag) {
     return do_fork(0, &tf, clone_flag | CLONE_VM);
 }
 
-static i32 user_main(void* arg) {
-#ifdef TEST
-    KERNEL_EXECVE_TEST(TEST);
-#else
-    KERNEL_EXECVE(hello);
+#ifndef TEST
+#define TEST "hello"
 #endif
+
+static i32 user_main(void* arg) {
+    i32 ret = kernel_execve(TEST);
+    putstr("kernel_execve returned "); put_i64(ret, 10); putch('\n');
     PANIC("user_main execve failed!");
 }
 
@@ -386,7 +375,16 @@ static i32 init_main(void* arg) {
 
     test_phi_sem();
     test_phi_cond();
+    ASSERT(num_free_pages == count_free_pages());
     putstr("test_phi succeed!\n\n");
+
+    i32 ret = set_bootfs("disk:");
+    if (ret) {
+        putstr("set_bootfs returned "); put_i64(ret, 10); putch('\n');
+        PANIC("set bootfs failed.");
+    }
+
+    num_free_pages = count_free_pages();
 
     i32 pid = kernel_proc(user_main, NULL, 0);
     if (pid <= 0) 
@@ -400,15 +398,26 @@ static i32 init_main(void* arg) {
     while (!do_wait(0, NULL))
         schedule();
 
-    set_bootfs(NULL);
-    set_curr_dir(NULL);
-    cleanup_vfs();
-
     putstr("all user-mode processes have quit.\n");
+
     ASSERT(g_init_proc->child == NULL && g_init_proc->younger == NULL && g_init_proc->older == NULL);
     ASSERT(g_num_proc == 2);
     ASSERT(g_proc_list.next == &(g_init_proc->list_link));
     ASSERT(g_proc_list.prev == &(g_init_proc->list_link));
+    ASSERT(num_free_pages == count_free_pages());
+
+    // 卸载前释放启动根、init 的工作目录和全部文件描述符。
+    set_bootfs(NULL);
+    put_fm(g_curr_proc);
+
+    ret = unmount_vfs_devs();
+    if (ret) {
+        putstr("unmount_vfs_devs returned "); put_i64(ret, 10); putch('\n');
+        // 已卸载的卷会被跳过，对仍挂载的卷再尝试一次同步。
+        cleanup_vfs();
+        return ret;
+    }
+    putstr("all file systems unmounted.\n");
     putstr("init check memory pass.\n");
 
     return 0;
@@ -544,98 +553,150 @@ i32 do_exit(i32 errno) {
     return 0;
 }
 
-// load_bin - load the content of binary procgram(ELF format) as the new content of current process
-// @bin: the memory addr of the content of binary program
-// @size: the size of the content of binary program
-static i32 load_bin(u8* bin, u64 size) {
-    i32 ret = 0;
+// 加载器独占 fd。按文件偏移读取 ELF，成功时必须读满 len 字节。
+static i32 read_bin(i32 fd, void* buf, u64 len, u64 offset) {
+    if (!len)
+        return 0;
+    if (!buf)
+        return -E_INVAL;
+    if (offset > INT64_MAX || len > INT64_MAX - offset)
+        return -E_TOO_BIG;
+
+    i32 ret = seek_file(fd, (i64) offset, SEEK_SET);
+    if (ret)
+        return ret;
+
+    u64 copied;
+    ret = read_file(fd, buf, len, &copied);
+    if (ret)
+        return ret;
+    return copied == len ? 0 : -E_INVAL_ELF;
+}
+
+// fd 由调用者打开并关闭，加载期间独占。
+static i32 load_bin(i32 fd) {
     if (g_curr_proc->vmm)
         PANIC("load_bin: g_curr_proc->vmm must be empty.");
 
-    struct vm_manager* vmm;
-
-    // create a new vmm for current process
-    if (!(vmm = init_vmm()))
-        return -E_NO_MEM;
-
-    // create a new gpt, and vmm->p_gpt = kernel virtual addr of gpt
-    if (alloc_gpt(vmm)) {
-        del_vmm(vmm);
-        return -E_NO_MEM;
-    }
-
-    // copy TEST/DATA section, build BSS parts in binary to memory space of process
-    struct page* page;
-    // get the file header of the binary program (ELF format)
-    struct elf_header* elf = (struct elf_header*) bin;
-    // This program is valid?
-    if (elf->e_magic != ELF_MAGIC) {
-        free_gpt(vmm);
-        del_vmm(vmm);
+    struct stat stat;
+    i32 ret = fstat_file(fd, &stat);
+    if (ret)
+        return ret;
+    if ((stat.st_mode & S_IFMT) != S_IFREG ||
+            stat.st_size < sizeof(struct elf_header))
         return -E_INVAL_ELF;
+
+    struct elf_header elf;
+    ret = read_bin(fd, &elf, sizeof(elf), 0);
+    if (ret)
+        return ret;
+
+    // e_elf 从 ELF 魔数之后开始，前三字节依次是位宽、字节序和版本。
+    if (elf.e_magic != ELF_MAGIC || elf.e_elf[0] != ELF_CLASS_64 ||
+            elf.e_elf[1] != ELF_DATA_LSB || elf.e_elf[2] != ELF_EV_CURRENT ||
+            elf.e_type != ELF_ET_EXEC || elf.e_machine != ELF_EM_RISCV ||
+            elf.e_version != ELF_EV_CURRENT || elf.e_ehsize != sizeof(elf))
+        return -E_INVAL_ELF;
+
+    // 先检查表起点，再用剩余字节数检查整张表，避免加法溢出。
+    if (!elf.e_phnum || elf.e_phentsize != sizeof(struct prog_header) ||
+            elf.e_phoff < sizeof(elf) || elf.e_phoff > stat.st_size ||
+            elf.e_phnum > (stat.st_size - elf.e_phoff) / sizeof(struct prog_header))
+        return -E_INVAL_ELF;
+
+    struct vm_manager* vmm = init_vmm();
+    if (!vmm)
+        return -E_NO_MEM;
+
+    ret = alloc_gpt(vmm);
+    if (ret) {
+        del_vmm(vmm);
+        return ret;
     }
 
-    // get the entry of the program section headers of the binary program (ELF format)
-    u32 vm_flags = 0;
-    struct prog_header* prog = (struct prog_header*) (bin + elf->e_phoff);
-    struct prog_header* prog_end = prog + elf->e_phnum;
-    for ( ; prog < prog_end; prog++) {
-        // find every program section headers
-        if (prog->p_type != ELF_PT_LOAD)
+    bool entry_valid = false;
+    for (u32 i = 0; i < elf.e_phnum; i++) {
+        struct prog_header prog;
+        u64 phoff = elf.e_phoff + i * sizeof(prog);
+        ret = read_bin(fd, &prog, sizeof(prog), phoff);
+        if (ret)
+            break;
+        if (prog.p_type != ELF_PT_LOAD)
             continue;
 
-        if (prog->p_file_size > prog->p_mem_size) {
-            del_vmas(vmm);
-            free_gpt(vmm);
-            del_vmm(vmm);
-            return -E_INVAL_ELF;
+        if (prog.p_file_size > prog.p_mem_size ||
+                prog.p_offset > stat.st_size ||
+                prog.p_file_size > stat.st_size - prog.p_offset) {
+            ret = -E_INVAL_ELF;
+            break;
+        }
+        if (!prog.p_mem_size)
+            continue;
+        if (prog.p_va < USER_BEGIN || prog.p_va >= USER_STACK_BEGIN ||
+                prog.p_mem_size > USER_STACK_BEGIN - prog.p_va) {
+            ret = -E_INVAL_ELF;
+            break;
         }
 
-        // call vm_map fun to setup the new vma (prog->p_va, ph->p_mem_size)
+        if ((prog.p_flags & ELF_PF_X) && elf.e_entry >= prog.p_va &&
+                elf.e_entry - prog.p_va < prog.p_file_size)
+            entry_valid = true;
+
+        struct page* page;
+        u32 vm_flags = 0;
+
+        // call vm_map fun to setup the new vma (prog.p_va, ph.p_mem_size)
         u32 pte_flags = PTE_U | PTE_V;
-        if (prog->p_flags & ELF_PF_X) vm_flags |= VMA_EXEC;
-        if (prog->p_flags & ELF_PF_W) vm_flags |= VMA_WRITE;
-        if (prog->p_flags & ELF_PF_R) vm_flags |= VMA_READ;
+        if (prog.p_flags & ELF_PF_X) vm_flags |= VMA_EXEC;
+        if (prog.p_flags & ELF_PF_W) vm_flags |= VMA_WRITE;
+        if (prog.p_flags & ELF_PF_R) vm_flags |= VMA_READ;
         // modify the perm bits here for RISC-V
         if (vm_flags & VMA_READ) pte_flags |= PTE_R;
         if (vm_flags & VMA_WRITE) pte_flags |= (PTE_W | PTE_R);
         if (vm_flags & VMA_EXEC) pte_flags |= PTE_X;
 
-        if ((ret = vm_map(vmm, prog->p_va, prog->p_mem_size, vm_flags, NULL))) {
+        if ((ret = vm_map(vmm, prog.p_va, prog.p_mem_size, vm_flags, NULL))) {
             del_vmas(vmm);
             free_gpt(vmm);
             del_vmm(vmm);
             return ret;
         }
 
-        u64 from_begin = (u64) bin + prog->p_offset;
-        u64 to_begin = prog->p_va;
-        u64 to_end = prog->p_va + prog->p_file_size;
+        u64 offset = prog.p_offset;
+        u64 to_begin = prog.p_va;
+        u64 to_end = prog.p_va + prog.p_file_size;
         u64 p_va = rounddown(to_begin, PAGE_SIZE);
 
-        // alloc memory, and copy the contents of every program section (from_begin, from_end) to process memory (to_start, to_end)
-        // copy TEXT/DATA section of binary program
+        // 按页读取 TEXT/DATA，首尾页可能只占一部分。
         while (to_begin < to_end) {
-            if (!(page = alloc_page_gpte(vmm->p_gpt, p_va, pte_flags))) {
-                del_vmas(vmm);
-                free_gpt(vmm);
-                del_vmm(vmm);
-                return -E_NO_MEM;
+            page = alloc_page_gpte(vmm->p_gpt, p_va, pte_flags);
+            if (!page) {
+                ret = -E_NO_MEM;
+                break;
             }
+
             u64 p_off = to_begin - p_va;
             u64 size = PAGE_SIZE - p_off;
-            p_va += PAGE_SIZE;
-            if (to_end < p_va)
-                size -= p_va - to_end;
-            memcpy((void*) (page2va(page) + p_off), (void*) from_begin, size);
+            if (size > to_end - to_begin)
+                size = to_end - to_begin;
+
+            if (size < PAGE_SIZE)
+                memset((void*) page2va(page), 0, PAGE_SIZE);
+            ret = read_bin(fd, (void*) (page2va(page) + p_off), size, offset);
+            if (ret)
+                break;
+
             to_begin += size;
-            from_begin += size;
+            offset += size;
+            p_va += PAGE_SIZE;
         }
+        if (ret)
+            break;
         
         // build BSS section of binary program
-        to_end = prog->p_va + prog->p_mem_size;
+        to_end = prog.p_va + prog.p_mem_size;
         if (to_begin < p_va) {
-            // prog->p_mem_size == prog->p_file_size
+            // prog.p_mem_size == prog.p_file_size
             if (to_begin == to_end)
                 continue;
             u64 p_off = to_begin + PAGE_SIZE - p_va;
@@ -658,24 +719,38 @@ static i32 load_bin(u8* bin, u64 size) {
             p_va += PAGE_SIZE;
             if (to_end < p_va)
                 size -= p_va - to_end;
-            memset((void*) (page2va(page) + p_off), 0, size);
+            memset((void*) page2va(page), 0, PAGE_SIZE);
             to_begin += size;
         }
     }
     
-    // build user stack memory
-    vm_flags = VMA_READ | VMA_WRITE | VMA_STACK;
-    if ((ret = vm_map(vmm, USER_STACK_BEGIN, USER_STACK_SIZE, vm_flags, NULL))) {
+    if (ret || !entry_valid) {
         del_vmas(vmm);
         free_gpt(vmm);
         del_vmm(vmm);
-        return -E_NO_MEM;
+        return ret ? ret : -E_INVAL_ELF;
     }
 
-    ASSERT(alloc_page_gpte(vmm->p_gpt, USER_STACK_END - PAGE_SIZE, PTE_USER) != NULL);
-    ASSERT(alloc_page_gpte(vmm->p_gpt, USER_STACK_END - 2 * PAGE_SIZE, PTE_USER) != NULL);
-    ASSERT(alloc_page_gpte(vmm->p_gpt, USER_STACK_END - 3 * PAGE_SIZE, PTE_USER) != NULL);
-    ASSERT(alloc_page_gpte(vmm->p_gpt, USER_STACK_END - 4 * PAGE_SIZE, PTE_USER) != NULL);
+    // build user stack memory
+    u32 vm_flags = VMA_READ | VMA_WRITE | VMA_STACK;
+
+    ret = vm_map(vmm, USER_STACK_BEGIN, USER_STACK_SIZE, vm_flags, NULL);
+    // 预先分配栈顶的 4 页。
+    for (u64 i = 1; !ret && i <= 4; i++) {
+        u64 addr = USER_STACK_END - i * PAGE_SIZE;
+        struct page* page = alloc_page_gpte(vmm->p_gpt, addr, PTE_USER & ~PTE_X);
+        if (!page) {
+            ret = -E_NO_MEM;
+            break;
+        }
+        memset((void*) page2va(page), 0, PAGE_SIZE);
+    }
+    if (ret) {
+        del_vmas(vmm);
+        free_gpt(vmm);
+        del_vmm(vmm);
+        return ret;
+    }
 
     // set current process's vmm, satp, and set satp reg = physical addr of Page Table
     vmm->use_count++;
@@ -691,43 +766,69 @@ static i32 load_bin(u8* bin, u64 size) {
     memset(tf, 0, sizeof(struct trapframe));
 
     tf->gpr.sp = USER_STACK_END;
-    tf->sepc = elf->e_entry;
+    tf->sepc = elf.e_entry;
     tf->sstatus = sstatus & ~(SSTATUS_SPP | SSTATUS_SPIE);
 
     return 0;
 }
 
-// do_execve - call del_vmas(vmm) & free_gpt(vmm) to reclaim memory space of g_curr_proc
-//           - call load_bin to setup new memory space according binary program
-i32 do_execve(const char* name, u64 len, u8* bin, u64 size) {
-    struct vm_manager* vmm = g_curr_proc->vmm;
-    if (!check_vmm(vmm, (u64) name, len, 0))
+// 先打开可执行文件，成功后再释放旧地址空间。
+i32 do_execve(const char* name, u64 len) {
+    if (!name || !len)
         return -E_INVAL;
-    len = PROC_NAME_LEN ? (len > PROC_NAME_LEN) : len;
+    if (len > MAX_FILE_PATH_LEN)
+        return -E_TOO_BIG;
 
-    char temp_name[PROC_NAME_LEN + 1];
-    strcpy(temp_name, name);
+    char* path = malloc(len + 1);
+    if (!path)
+        return -E_NO_MEM;
+
+    struct vm_manager* vmm = g_curr_proc->vmm;
+    lock_vmm(vmm);
+    bool valid = check_vmm(vmm, (u64) name, len, false);
+    if (valid)
+        memcpy(path, name, len);
+    unlock_vmm(vmm);
+
+    path[len] = '\0';
+    if (!valid || strlen(path) != len) {
+        free(path, len + 1);
+        return -E_INVAL;
+    }
+
+    char temp_name[PROC_NAME_LEN] = { 0 };
+    u64 name_len = len < PROC_NAME_LEN ? len : PROC_NAME_LEN - 1;
+    memcpy(temp_name, path, name_len);
+
+    i32 fd = open_file(path, O_RDONLY);
+    free(path, len + 1);
+    if (fd < 0)
+        return fd;
 
     if (vmm) {
-        putstr("vmm != NULL\n");
+        g_curr_proc->p_gpt = g_bpt;
         write_satp(va2pa((u64) g_bpt));
         flush_tlb();
+        g_curr_proc->vmm = NULL;
+
         vmm->use_count--;
         if (!vmm->use_count) {
             del_vmas(vmm);
             free_gpt(vmm);
             del_vmm(vmm);
         }
-        g_curr_proc->vmm = NULL;
     }
 
-    i32 ret = load_bin(bin, size);
+    i32 ret = load_bin(fd);
+    if (close_file(fd))
+        WARN("close executable failed.");
+
     if (ret) {
         do_exit(ret);
-        putstr("ret = "); put_i64(ret, 10);
-        PANIC(", already exit.\n");
+        PANIC("do_exit returned.");
     }
-    strcpy(g_curr_proc->name, temp_name);
+
+    memcpy(g_curr_proc->name, temp_name, sizeof(temp_name));
     return 0;
 }
 

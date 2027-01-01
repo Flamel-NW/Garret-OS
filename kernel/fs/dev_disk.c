@@ -27,70 +27,66 @@ static i32 disk_close(struct device* dev) {
     return 0;
 }
 
-static void disk_read_blocks_nolock(u64 src_block, u64 num_blocks) {
+static i32 disk_read_blocks_nolock(u64 src_block, u64 num_blocks) {
     ASSERT(src_block <= UINT32_MAX / DISK_BLOCK_SECT);
     ASSERT(num_blocks > 0 && num_blocks <= DISK_BUF_SIZE / DISK_BLOCK_SIZE);
 
     u32 src_sect = (u32) (src_block * DISK_BLOCK_SECT);
     u64 num_sects = num_blocks * DISK_BLOCK_SECT;
-
-    if (read_ide_sects(DEV_DISK, g_disk_buf, src_sect, num_sects))
-        PANIC("read disk blocks failed.");
+    return read_ide_sects(DEV_DISK, g_disk_buf, src_sect, num_sects);
 }
 
-static void disk_write_blocks_nolock(u64 dst_block, u64 num_blocks) {
+static i32 disk_write_blocks_nolock(u64 dst_block, u64 num_blocks) {
     ASSERT(dst_block <= UINT32_MAX / DISK_BLOCK_SECT);
     ASSERT(num_blocks > 0 && num_blocks <= DISK_BUF_SIZE / DISK_BLOCK_SIZE);
 
     u32 dst_sect = (u32) (dst_block * DISK_BLOCK_SECT);
     u64 num_sects = num_blocks * DISK_BLOCK_SECT;
-
-    if (write_ide_sects(DEV_DISK, g_disk_buf, dst_sect, num_sects))
-        PANIC("write disk blocks failed.");
+    return write_ide_sects(DEV_DISK, g_disk_buf, dst_sect, num_sects);
 }
 
 static i32 disk_io(struct device* dev, struct iobuf* iob, bool write) {
-    u64 offset = iob->offset;
-    u64 remaining = iob->remaining;
-    u64 block = offset / DISK_BLOCK_SIZE;
-    u64 num_blocks = remaining / DISK_BLOCK_SIZE;
-
-    // 检查块对齐
-    if (offset % DISK_BLOCK_SIZE || remaining % DISK_BLOCK_SIZE)
+    if (!dev || !iob || (iob->remaining && !iob->base))
         return -E_INVAL;
 
-    // 检查是否超出磁盘范围
+    if (iob->offset % DISK_BLOCK_SIZE || iob->remaining % DISK_BLOCK_SIZE)
+        return -E_INVAL;
+
+    u64 block = iob->offset / DISK_BLOCK_SIZE;
+    u64 num_blocks = iob->remaining / DISK_BLOCK_SIZE;
     if (block > dev->num_blocks || num_blocks > dev->num_blocks - block)
         return -E_INVAL;
-
     if (!num_blocks)
         return 0;
 
-    i32 ret = 0;
+    // IDE 接口用 u32 表示起始扇区号，提前检查最后一块。
+    if (block + num_blocks - 1 > UINT32_MAX / DISK_BLOCK_SECT)
+        return -E_INVAL;
 
+    i32 ret = 0;
     down(&g_disk_sem);
-    while (remaining) {
-        u64 len = remaining < DISK_BUF_SIZE ? remaining : DISK_BUF_SIZE;
-        u64 copied;
+    while (iob->remaining) {
+        u64 len = iob->remaining < DISK_BUF_SIZE ? iob->remaining : DISK_BUF_SIZE;
         num_blocks = len / DISK_BLOCK_SIZE;
 
-        if (!write)
-            disk_read_blocks_nolock(block, num_blocks);
-
-        ret = move_iobuf(iob, g_disk_buf, len, !write, &copied);
+        // move_iobuf() 会推进偏移，整批传输成功后再更新调用方的进度。
+        struct iobuf next = *iob;
+        if (write) {
+            ret = move_iobuf(&next, g_disk_buf, len, false, NULL);
+            if (!ret)
+                ret = disk_write_blocks_nolock(block, num_blocks);
+        } else {
+            ret = disk_read_blocks_nolock(block, num_blocks);
+            if (!ret)
+                ret = move_iobuf(&next, g_disk_buf, len, true, NULL);
+        }
         if (ret)
             break;
 
-        ASSERT(copied == len && copied % DISK_BLOCK_SIZE == 0);
-
-        if (write)
-            disk_write_blocks_nolock(block, num_blocks);
-
-        remaining -= copied;
+        *iob = next;
         block += num_blocks;
     }
     up(&g_disk_sem);
-
     return ret;
 }
 

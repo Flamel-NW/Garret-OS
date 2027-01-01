@@ -180,29 +180,25 @@ static void test_swap() {
     // now access the virt pages to test page relpacement algorithm 
     g_swap_manager->test();
     
-    //restore kernel mem env
-    for (u32 i = 0; i < NUM_CHECK_PAGES - 1; i++) 
-        free_page(test_pages[i]);
+    // 测试用的物理页此时都在使用，临时空闲链表必须为空。
+    ASSERT(count_free_pages() == 0);
+    ASSERT(list_empty(&get_free_area()->free_list));
 
-    free_page(pte2page(vmm->p_gpt[0]));
-    vmm->p_gpt[0] = 0;
-    vmm->p_gpt = NULL;
-    del_vmm(vmm);
-    g_test_vmm = NULL;
-
+    // 先恢复原空闲链表，使测试资源全部归还给原分配器。
     *get_free_area() = temp_free_area;
-    
+    del_test_vmm(vmm);
+
+    ASSERT(g_bpt[0] == 0);
+    ASSERT(total == count_free_pages());
+
     list = &get_free_area()->free_list;
     while ((list = list->next) != &get_free_area()->free_list) {
         struct page* p = LIST2PAGE(free_link, list);
+        ASSERT(p->flags & PAGE_PROPERTY);
         count--;
         total -= p->property;
     }
-    putstr("end test swap: count "); put_u64(count, 10);
-    putstr(", total "); put_u64(total, 10);
-    putstr("\n\n");
-
-    g_bpt[0] = 0;
+    ASSERT(count == 0 && total == 0);
     
     putstr("test_swap() succeed!\n\n"); 
 }

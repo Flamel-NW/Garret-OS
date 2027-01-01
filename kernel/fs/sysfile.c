@@ -56,6 +56,26 @@ i32 do_open(const char* user_path, u32 open_flags) {
     return ret;
 }
 
+i32 do_unlink(const char* user_path) {
+    struct vm_manager* vmm = g_curr_proc->vmm;
+    if (!vmm || !user_path)
+        return -E_INVAL;
+
+    struct page* page = alloc_page();
+    if (!page)
+        return -E_NO_MEM;
+
+    char* path = (char*) page2va(page);
+    lock_vmm(vmm);
+    i32 ret = copy_path(vmm, path, user_path);
+    unlock_vmm(vmm);
+
+    if (!ret)
+        ret = unlink_vfs_file(path);
+    free_page(page);
+    return ret;
+}
+
 i32 do_read(i32 fd, void* user_buf, u64 len) {
     if (!len)
         return 0;

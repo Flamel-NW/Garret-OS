@@ -18,7 +18,7 @@ i32 open_vfs_file(char* path, u32 open_flags, struct inode** node_store) {
     if ((open_flags & O_TRUNC) && mode == O_RDONLY)
         return -E_INVAL;
 
-    bool create = (open_flags & O_CREAT) != 0;
+    bool create = (open_flags & O_CREATE) != 0;
     bool excl = (open_flags & O_EXCL) != 0;
 
     struct inode* node;
@@ -33,7 +33,7 @@ i32 open_vfs_file(char* path, u32 open_flags, struct inode** node_store) {
         if (ret)
             return ret;
 
-        if (!dir->ops->create || strchr(name, '/'))
+        if (!dir->ops->create)
             ret = -E_UNIMP;
         else
             ret = create_inode(dir, name, excl, &node);
@@ -76,4 +76,22 @@ i32 close_vfs_file(struct inode* node) {
     dec_inode_open_count(node);
     dec_inode_ref_count(node);
     return 0;
+}
+
+i32 unlink_vfs_file(char* path) {
+    struct inode* dir;
+    char* name;
+    i32 ret = lookup_parent(path, &dir, &name);
+    if (ret)
+        return ret;
+
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+        ret = -E_INVAL;
+    else if (!dir->ops->unlink)
+        ret = -E_UNIMP;
+    else
+        ret = unlink_inode(dir, name);
+
+    dec_inode_ref_count(dir);
+    return ret;
 }

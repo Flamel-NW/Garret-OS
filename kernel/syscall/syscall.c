@@ -14,11 +14,9 @@ static i32 sys_exit(u64 arg[]) {
 }
 
 static i32 sys_exec(u64 arg[]) {
-    const char* name = (const char*) arg[0];
+    const char* path = (const char*) arg[0];
     u64 len = arg[1];
-    u8* bin = (u8*) arg[2];
-    u64 size = arg[3];
-    return do_execve(name, len, bin, size);
+    return do_execve(path, len);
 }
 
 static i32 sys_fork(u64 arg[]) {
@@ -114,6 +112,11 @@ static i32 sys_getcwd(u64 arg[]) {
     return do_getcwd(user_buf, len);
 }
 
+static i32 sys_unlink(u64 arg[]) {
+    const char* user_path = (const char*) arg[0];
+    return do_unlink(user_path);
+}
+
 static i32 sys_get_dir_entry(u64 arg[]) {
     i32 fd = (i32) arg[0];
     struct dirent* user_dirent = (struct dirent*) arg[1];
@@ -146,6 +149,7 @@ static i32 (*syscalls[]) (u64 arg[]) = {
     [SYS_FSTAT]         = sys_fstat,
     [SYS_FSYNC]         = sys_fsync,
     [SYS_GETCWD]        = sys_getcwd,
+    [SYS_UNLINK]        = sys_unlink,
     [SYS_GET_DIR_ENTRY] = sys_get_dir_entry,
     [SYS_DUP]           = sys_dup,
 };

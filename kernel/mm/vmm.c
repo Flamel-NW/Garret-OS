@@ -42,12 +42,44 @@ struct vm_manager* init_vmm() {
 
 // del_vmm - free vmm and vmm internal fields
 void del_vmm(struct vm_manager* vmm) {
-    struct list* list = &vmm->vma_list;
-    while ((list = list->next) != &vmm->vma_list) {
+    struct list* head = &vmm->vma_list;
+    while (!list_empty(head)) {
+        struct list* list = head->next;
         del_list(list);
         free(LIST2VMA(list_link, list), sizeof(struct vm_area));
     }
     free(vmm, sizeof(struct vm_manager));
+}
+
+// 两个启动自测独占 g_bpt[0]，测试地址都在第一张末级页表内。
+void del_test_vmm(struct vm_manager* vmm) {
+    ASSERT(vmm != NULL && vmm == g_test_vmm);
+    ASSERT(vmm->p_gpt == g_bpt && vmm->vma_count == 1);
+    struct vm_area* vma = LIST2VMA(list_link, vmm->vma_list.next);
+    ASSERT(vma->vm_end <= MP_SIZE);
+
+    g_test_vmm = NULL;
+    if (vmm->pra_list)
+        init_list(vmm->pra_list);
+
+    // del_page() 只回收驻留页，已换出的页表项没有对应的物理页。
+    for (u64 addr = vma->vm_start; addr < vma->vm_end; addr += PAGE_SIZE)
+        del_page(g_bpt, addr);
+
+    pte_t gpte = g_bpt[0];
+    ASSERT((gpte & PTE_V) && !(gpte & (PTE_R | PTE_W | PTE_X)));
+    pte_t* p_mpt = (pte_t*) pte2va(gpte);
+    pte_t mpte = p_mpt[0];
+    ASSERT((mpte & PTE_V) && !(mpte & (PTE_R | PTE_W | PTE_X)));
+
+    // 启动页表仍在使用，先断开测试映射，再归还两级页表。
+    g_bpt[0] = 0;
+    flush_tlb();
+    free_page(pte2page(mpte));
+    free_page(pte2page(gpte));
+
+    vmm->p_gpt = NULL;
+    del_vmm(vmm);
 }
 
 i32 vm_map(struct vm_manager* vmm, u64 addr, u64 len, u32 vm_flags, struct vm_area** vma_store) {
@@ -98,10 +130,7 @@ void del_vmas(struct vm_manager* vmm) {
         struct vm_area* vma = LIST2VMA(list_link, list);
         del_range(p_gpt, vma->vm_start, vma->vm_end);
     }
-    while ((list = list->next) != &vmm->vma_list) {
-        struct vm_area* vma = LIST2VMA(list_link, list);
-        free_range(p_gpt, vma->vm_start, vma->vm_end);
-    }
+    free_range(p_gpt, USER_BEGIN, USER_END);
 }
 
 struct vm_area* init_vma(u64 vm_start, u64 vm_end, u32 vm_flags) {
@@ -166,8 +195,7 @@ void test_vmm() {
     test_vma_struct();
     test_page_fault();
 
-    // Sv39第二级页表多占了一个内存页
-    ASSERT(num_free_pages - 1 == count_free_pages());
+    ASSERT(num_free_pages == count_free_pages());
 
     putstr("test_vmm succeed!\n\n");
 }
@@ -277,7 +305,6 @@ static void test_vma_struct() {
     putstr("test_vma_struct() succeed!\n\n");
 }
 
-
 // test_page_fault - test correctness of page_fault handler
 static void test_page_fault() {
 	// char *name = "test_page_fault";
@@ -309,19 +336,9 @@ static void test_page_fault() {
     }
     ASSERT(sum == 0);
 
-    del_page(p_gpt, rounddown(addr, PAGE_SIZE));
-
-    free_page(pte2page(p_gpt[0]));
-
-    p_gpt[0] = 0;
-
-    vmm->p_gpt = NULL;
-    del_vmm(vmm);
-
-    g_test_vmm = NULL;
-
-    // Sv39第二级页表多占了一个内存页
-    ASSERT(num_free_pages - 1 == count_free_pages());
+    del_test_vmm(vmm);
+    ASSERT(g_bpt[0] == 0);
+    ASSERT(num_free_pages == count_free_pages());
 
     putstr("\ntest_page_fault() succeed!\n\n");
 }

@@ -8,6 +8,7 @@ struct stat;
 struct dirent;
 
 i32 do_open(const char* user_path, u32 open_flags);
+i32 do_unlink(const char* user_path);
 i32 do_read(i32 fd, void* user_buf, u64 len);
 i32 do_write(i32 fd, const void* user_buf, u64 len);
 i32 do_fstat(i32 fd, struct stat* user_stat);

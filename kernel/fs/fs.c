@@ -5,11 +5,19 @@
 #include "inode.h"
 #include "vfs.h"
 #include "dev.h"
+#include "stdio.h"
 
 
 void init_fs() {
     init_vfs();
     init_dev_disk();
+
+    i32 ret = mount_vfs_dev("disk", mount_ifat);
+    if (ret) {
+        putstr("mount_vfs_dev returned "); put_i64(ret, 10); putch('\n');
+        PANIC("mount iFAT on disk failed.");
+    }
+    putstr("iFAT mounted on disk.\n");
 }
 
 struct file_manager* init_fm() {

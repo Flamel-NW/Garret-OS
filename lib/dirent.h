@@ -5,7 +5,7 @@
 #include "unistd.h"
 
 struct dirent {
-    i64 offset;                         // next directory entry offset
+    i64 offset;                         // index of the next directory entry
     char name[MAX_FILE_NAME_LEN + 1];   // null-terminated file name
 };
 

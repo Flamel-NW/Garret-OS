@@ -391,15 +391,17 @@ i32 get_file_dir_entry(i32 fd, struct dirent* dirent) {
     acquire_fd_entry(file);
     up(&fm->sem);
 
+    // 目录枚举传入的是目录项序号，每次成功只推进一项。
     struct iobuf iob;
     init_iobuf(&iob, dirent->name, sizeof(dirent->name), (u64) dirent->offset);
     ret = get_inode_dir_entry(file->node, &iob);
     if (!ret) {
-        u64 used = iobuf_used(&iob);
-        if (used > (u64) (INT64_MAX - dirent->offset))
+        if (!iobuf_used(&iob))
+            ret = -E_NOENT;
+        else if (dirent->offset == INT64_MAX)
             ret = -E_TOO_BIG;
         else
-            dirent->offset += (i64) used;
+            dirent->offset++;
     }
 
     down(&fm->sem);
