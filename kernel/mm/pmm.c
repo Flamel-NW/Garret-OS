@@ -175,7 +175,7 @@ void del_range(pte_t* p_gpt, u64 start, u64 end) {
     do {
         pte_t* p_pte = get_pte(p_gpt, start, 0);
         if (!p_pte) {
-            start = rounddown(start + PT_SIZE, PT_SIZE);
+            start = rounddown(start + MP_SIZE, MP_SIZE);
             continue;
         }
         if (*p_pte)
@@ -221,7 +221,7 @@ i32 copy_range(pte_t* from, pte_t* to, u64 start, u64 end) {
         // call get_pte to find process A's pte according to the addr start
         pte_t* p_pte = get_pte(from, start, 0);
         if (!p_pte) {
-            start = rounddown(start + PT_SIZE, PT_SIZE);
+            start = rounddown(start + MP_SIZE, MP_SIZE);
             continue;
         }
 
