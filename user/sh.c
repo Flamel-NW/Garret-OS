@@ -27,7 +27,7 @@ struct command {
 };
 
 // 读到一行返回 1，正常结束返回 0，读失败保留错误码。
-static i32 readline(i32 fd, const char* prompt, char** line_store) {
+static i32 readline(i32 fd, u64* remaining, const char* prompt, char** line_store) {
     static char buf[SH_BUF_SIZE];
     if (prompt)
         putstr(prompt);
@@ -36,7 +36,7 @@ static i32 readline(i32 fd, const char* prompt, char** line_store) {
     while (true) {
         // 读错误时丢弃当前行，只有正常到达文件末尾才保留未换行的内容。
         u8 c;
-        i32 ret = sys_read(fd, &c, sizeof(c));
+        i32 ret = *remaining ? sys_read(fd, &c, sizeof(c)) : 0;
         if (ret < 0)
             return ret;
         if (!ret) {
@@ -44,6 +44,9 @@ static i32 readline(i32 fd, const char* prompt, char** line_store) {
                 return 0;
             break;
         }
+        // 按实际读出的字节扣减，换行、退格和超过行缓冲区的字符也占脚本长度。
+        if (*remaining != UINT64_MAX)
+            (*remaining)--;
 
         if (c == '\n' || c == '\r' || c == ASCII_ETX) {
             if (prompt)
@@ -442,12 +445,13 @@ static char* split_cmd(char* line, u64* num_cmds) {
 }
 
 // 普通文件的偏移在 fork 后独立。脚本由本进程独占，exec 会关闭非标准描述符。
-static i32 open_script(const char* path, bool* interactive) {
+static i32 open_script(const char* path, bool* interactive, u64* remaining) {
     struct stat stat;
     i32 ret = sys_fstat(FD_STDIN, &stat);
     if (ret)
         return ret;
     u32 type = stat.st_mode & S_IFMT;
+    *remaining = UINT64_MAX;
     *interactive = !path && type == S_IFCHR;
     if (!path && (*interactive || type == S_IFIFO))
         return FD_STDIN;
@@ -470,6 +474,9 @@ static i32 open_script(const char* path, bool* interactive) {
         sys_close(fd);
         return -E_IS_DIR;
     }
+    // 只执行打开时已有的脚本内容。即使通过其他名称追加，也不会读回本次输出。
+    if ((stat.st_mode & S_IFMT) == S_IFREG)
+        *remaining = stat.st_size;
 
     // sh 文件名 保留另外传入的文件或管道。没有数据输入时给子命令 EOF，
     // 避免嵌套 sh 重读脚本或抢走外层交互 Shell 的下一行。
@@ -494,7 +501,8 @@ i32 main(i32 argc, char* argv[]) {
         return -E_INVAL;
     }
     bool interactive;
-    i32 fd = open_script(argc == 2 ? argv[1] : NULL, &interactive);
+    u64 remaining;
+    i32 fd = open_script(argc == 2 ? argv[1] : NULL, &interactive, &remaining);
     if (fd < 0)
         return fd;
     struct stat stat;
@@ -506,7 +514,7 @@ i32 main(i32 argc, char* argv[]) {
     while (true) {
         char* line = next;
         if (!line) {
-            i32 ret = readline(fd, prompt, &line);
+            i32 ret = readline(fd, &remaining, prompt, &line);
             if (ret <= 0) {
                 if (ret < 0 || interactive)
                     status = ret;
