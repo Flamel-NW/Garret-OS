@@ -13,7 +13,7 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 | 生成镜像 | [Makefile](Makefile) 按启动程序和打包模式选择 `user/*.out`，交给 [mkifat.py](tools/mkifat.py)。工具去掉文件名末尾的 `.out`，将普通文件写入根目录，在临时文件中完成镜像后再替换输出文件 |
 | 接入设备 | 链接器把 `ifat.img` 作为二进制数据放入内核的[可写数据段](kernel.ld)。[启动根页表](kernel/init/entry.S) 独占完整的 4 KiB，末项留零，镜像与页表互不重叠。[Ramdisk](kernel/driver/ramdisk.c) 用镜像起止地址初始化 `DEV_DISK`，每 512 字节对应一个扇区。独立的 `DEV_SWAP` 使用 [32 KiB 缓冲区](kernel/driver/ide.h) |
 | 挂载与启动 | [init_fs](kernel/fs/fs.c) 初始化 VFS，注册块设备 `disk`，调用 [mount_vfs_dev](kernel/fs/vfs_dev.c) 挂载 iFAT。[init_main](kernel/proc/proc.c) 通过 [set_bootfs](kernel/fs/vfs.c) 设置启动根和当前工作目录 |
-| 加载 ELF | [do_execve](kernel/proc/proc.c) 以只读方式打开指定路径。`load_bin` 检查文件类型、ELF 头、程序头表、可加载段范围和入口地址。`read_bin` 按偏移定位并读取。短读或可加载段按页对齐后重叠，均返回 `-E_INVAL_ELF` |
+| 加载 ELF | [do_execve](kernel/proc/proc.c) 以只读方式打开指定路径。`load_bin` 检查文件类型、ELF 头、程序头表和可加载段范围。`read_bin` 按偏移定位并读取。短读或可加载段按页对齐后重叠，均返回 `-E_INVAL_ELF` |
 
 以 `make build-hello` 为例，构建目标选择 [hello](user/hello.c)，镜像中的路径为 `disk:/hello`。启动时 `user_main` 把相对路径 `hello` 交给 `kernel_execve`。加载器与用户程序共用 [文件层](kernel/fs/file.c) 的打开、定位、读取和关闭接口。
 
@@ -22,12 +22,12 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 **只有新映像和参数栈都准备好，`exec` 才替换当前进程的地址空间。** 加载失败时，原程序可以继续处理错误。代价是加载期间新旧映像同时占用内存。
 
 1. **保留原文件表**　`do_execve` 先把路径和参数复制到内核，再复制文件表。[close_files](kernel/fs/fs.c) 只在副本中关闭编号大于 1 的描述符，保留标准输入、标准输出及其重定向状态。可执行文件在副本中打开，加载结束后无论成功与否都关闭。
-2. **构造新映像**　`load_bin` 在一套新页表中映射程序段和用户栈。加载器通过 [copy_to_vmm](kernel/mm/vmm.c) 向尚未启用的地址空间写入参数字符串、`argc` 和 `argv`。普通系统调用的 `copy_to_user` 仍限于当前进程的地址空间。
+2. **构造新映像**　`load_bin` 在分配新地址空间前检查入口是否按 2 字节对齐，避免写入 `sepc` 时丢失最低位。加载时还要求入口落在可执行段由文件提供的字节范围内。任一条件不满足都返回 `-E_INVAL_ELF`。加载器在新页表中映射程序段和用户栈，通过 [copy_to_vmm](kernel/mm/vmm.c) 写入参数字符串、`argc` 和 `argv`。普通系统调用的 `copy_to_user` 仍限于当前进程的地址空间。
 3. **成功切换或失败返回**　[replace_curr_vmm](kernel/proc/proc.c) 切换页表、刷新 TLB 并释放对旧地址空间的引用。内核执行 `fence.i`，设置用户栈指针和入口地址，最后释放对旧文件表的引用。若打开或加载失败，内核回收已分配的新资源，恢复原文件表，向原程序返回错误码。
 
 [Shell 的 runcmd](user/sh.c) 在重定向输出或连接管道写端前备份标准输出。执行外部命令时，先把原命令名交给 `exec`。若命令名不含 `/` 和 `:`、长度不超过 255 字节，且首次调用返回 `-E_NOENT`，Shell 会在名称前加 `/` 再试一次，保留原来的 `argv`。这条规则只用于 Shell 查找程序，内核始终按传入的路径执行。
 
-最终加载失败时，子进程用备份恢复输出并报告出错的路径。父进程通过 `wait_pipeline` 回收子进程。重定向在 `exec` 前完成，文件创建和截断的效果会保留。
+最终加载失败时，子进程用备份恢复输出并报告出错的路径。重定向在 `exec` 前完成，文件创建和截断的效果会保留。父进程通过 `wait_pipeline` 回收全部子进程，取管道末段的退出状态。脚本正常读到末尾时返回最后一条非空命令的状态，具体用法见 [Shell 使用](README.md#链接脚本与管道)。
 
 ## 2. 磁盘格式
 
@@ -94,6 +94,8 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 [VFS 路径解析](kernel/fs/vfs_lookup.c) 支持四种起点。相对路径从当前工作目录开始，`/` 从启动根开始，`:/` 从当前卷的根目录开始，`disk:/` 显式指定设备。路径上限为 4095 字节。中间分量和以斜杠结尾的目标必须是目录。[get_root](kernel/fs/fs.h) 通过输出参数交回根 inode，返回值保留 [get_ifat_root](kernel/fs/ifat_fs.c) 遇到的具体错误，例如 `-E_NO_MEM` 或 `-E_MAX_OPEN`。
 
+[copy_path](kernel/fs/sysfile.c) 按页复制用户路径，最多读取 4096 字节，包含结尾的 `\0`。若这 4096 字节均可读但没有终止符，返回 `-E_TOO_BIG`（−12）。若找到终止符前就遇到不可读的用户页，返回 `-E_INVAL`（−3）。路径已在本页结束时，无需下一页可读。
+
 [打开文件](kernel/fs/vfs_file.c) 时，只有指定 `O_CREATE` 且末级名称缺失才创建普通文件。iFAT 在卷锁内复查名称，分配 inode 并向目录末尾追加记录。创建失败时恢复原目录长度并归还新增资源。指定 `O_CREATE` 和 `O_EXCL` 时，已有同名项返回 `-E_EXISTS`。
 
 `sys_get_dir_entry` 使用调用者保存的 [dirent.offset](lib/dirent.h) 作为下一项的序号。从 0 开始，每成功读取一项加一，到末尾返回 `-E_NOENT`。删除可能改变目录项顺序。
@@ -133,6 +135,8 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 卷锁保护 inode 表、FAT、活动 inode 和临时块缓冲区。分段之间可以释放卷锁，同一 inode 的写锁仍由当前写入持有。这个约束防止写入交错，读取者仍可能观察到已完成的部分。空间不足或用户缓冲区出错时也可能出现短写。
 
+[Shell](user/sh.c) 为外部命令处理 `>` 时同时指定 `O_TRUNC` 和 `O_APPEND`。打开时截断一次，之后各进程在写锁内从文件尾写入。即使程序对标准输出执行 `seek`，下一次写入仍会追加。一次 `write` 的各段保持连续，多次 `write` 之间仍可能有其他进程写入。
+
 ### 4.4 描述符复制与删除
 
 [dup_fd_entry](kernel/fs/file.c) 复制读写权限、追加标志和当前偏移。新旧描述符引用同一 inode，此后分别维护偏移。普通 `fork` 通过 [dup_fm](kernel/fs/fs.c) 复制文件表。[copy_fm](kernel/proc/proc.c) 收到 `CLONE_FS` 时则共享整个文件表和工作目录。
@@ -149,7 +153,7 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 [SYS_UNLINK](lib/unistd.h) 经 [do_path](kernel/fs/sysfile.c)、[unlink_vfs_file](kernel/fs/vfs_file.c) 到达 [ifat_unlink](kernel/fs/ifat_inode.c)。删除普通文件或软链接的名称时，用末项填补被删位置，再截短目录并减少对应 inode 的链接数。删除末项时直接截短。删除软链接不影响它指向的文件。覆盖或截断失败时尝试恢复原记录，恢复也失败时发出警告并返回 `-E_UNSPECIFIED`。对普通目录名调用 `sys_unlink` 返回 `-E_IS_DIR`，删除空目录使用 `sys_rmdir`。
 
-目录项删除后，旧描述符仍可访问原文件，同名新文件可使用另一个 inode。最后一个内存引用释放时，`ifat_reclaim` 从活动表中移除 inode。此时若 `nlinks` 也为 0，才释放数据块链并清空磁盘 inode 槽位。
+目录项删除后，旧描述符仍可访问原文件，同名新文件可使用另一个 inode。最后一个内存引用释放时，`ifat_reclaim` 从活动表中移除 inode。此时若 `nlinks` 也为 0，当前挂载才可复用该 inode 槽位和数据块。提前调用 `fsync` 只会在[写盘副本](#5-同步卸载与实现边界)中释放这些资源。
 
 ### 4.5 硬链接与软链接
 
@@ -194,9 +198,15 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 ## 5. 同步、卸载与实现边界
 
-文件数据和目录记录直接写入设备，inode 表与 FAT 驻留内存。`sys_fsync` 通过 [sync_ifat](kernel/fs/ifat_fs.c) 写回整卷的两张表。默认卷每次写回 5 个块，共 20 KiB。整表同步省去了脏块跟踪，代价是写回量随卷容量增长。
+文件数据和目录记录直接写入设备，inode 表与 FAT 驻留内存。`sys_fsync` 通过 [sync_ifat](kernel/fs/ifat_fs.c) 在卷锁内写回整卷的两张表。默认卷每次写回 5 个块，共 20 KiB。整表同步省去了脏块跟踪，代价是写回量随卷容量增长。
 
-用户进程全部退出后，[init_main](kernel/proc/proc.c) 解除启动根引用并释放文件管理器。[VFS](kernel/fs/vfs_dev.c) 先同步再卸载。同步失败时保留挂载并返回设备错误。仍有活动 inode 或无法取得卷锁时，卸载返回 `-E_BUSY`。只有成功卸载才释放卷资源并清除挂载记录。
+**最后一个名称已删除、文件仍打开时，内存和磁盘需要保留不同的状态。** 旧描述符仍要读写原块链，但[挂载校验](#3-挂载与一致性校验)会拒绝链接数为 0 的已分配 inode，也会拒绝没有 inode 引用的已分配块。
+
+1. `sync_ifat` 扫描 inode 表。若所有已分配项都有链接，直接写回原表，无需额外分配。
+2. 首次遇到已分配且 `nlinks == 0` 的项时，复制整张 inode 表和 FAT。对每个这样的 inode，只在副本中用 [free_ifat_blocks_nolock](kernel/fs/ifat_inode.c) 释放块链并清零 inode，原表和旧描述符保持可用。
+3. 默认卷的副本需要 5 个连续物理页。分配失败时释放卷锁并返回 `-E_NO_MEM`。写回结束后，无论成功与否都释放副本和卷锁，设备错误原样返回。
+
+用户进程全部退出后，[init_main](kernel/proc/proc.c) 解除启动根引用并释放文件管理器。[VFS](kernel/fs/vfs_dev.c) 先同步再卸载。同步失败时保留挂载并返回同步错误。仍有活动 inode 或无法取得卷锁时，卸载返回 `-E_BUSY`。只有成功卸载才释放卷资源并清除挂载记录。
 
 - **持久性**　`fsync` 写入运行中的 Ramdisk，宿主机上的 `ifat.img` 保持原样。v1 没有日志、掉电恢复或自动修复机制。
 - **容量与访问成本**　普通文件、子目录和软链接共用 254 个可分配槽位，可能先于数据块耗尽。目录查找按记录顺序逐项比较名称，随机定位的开销取决于沿链经过的块数。越过文件尾写入会实际分配中间块。
@@ -204,7 +214,7 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 ## 6. 回归验证
 
-在仓库根目录执行 `make test` 可运行全部自动化用例。只验证 iFAT 和 Shell 时，可按[第 6.6 节](#66-自动化回归)选择用例。需要 GDB、定制镜像或设备故障注入的专项检查仍需单独执行。
+在仓库根目录执行 `make test` 可运行全部自动化用例。只验证 iFAT 和 Shell 时，可按[第 6.6 节](#66-自动化回归)选择用例。[第 6.7 节](#67-同步与-shell-专项验收)记录 `c025978` 上单独进行的 Shell 和 GDB 检查。以下各节按版本保留历史结果，定制镜像和设备故障注入仍需单独执行。
 
 [第 6.5 节](#65-多级目录回归)记录多级目录的验证结果和复现方法。[第 6.4 节](#64-程序加载与文件操作回归)保留 `75de5c1` 的回归结果。第 6.1、6.2 节以 `4a901a0` 为基线，包含后续的追加写入、跨页互斥和目录写入错误码修正。初版测试环境为 RV64、GCC 14.2、QEMU 10.2.1 和 GDB 17.1。构建与运行均在独立副本中完成。
 
@@ -277,9 +287,9 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 ### 6.6 自动化回归
 
-以 `af1e56c` 的内核和用户程序为基线，[测试脚本](tools/test.py) 在 QEMU 上完成了全部回归，**26/26 通过**。其中 25 个用例各自只打包一个启动程序，`sh` 用例打包全部 32 个用户程序。每个用例从初始镜像启动，前一个用例创建的文件和目录不会带入下一个用例。
+在 `c025978` 上，[测试脚本](tools/test.py) 的 QEMU 回归 **26/26 通过**。其中 25 个用例各自只打包一个启动程序，`sh` 用例打包全部 32 个用户程序。每个用例从初始镜像启动，前一个用例创建的文件和目录不会带入下一个用例。
 
-单独复查文件操作、目录、链接和 Shell 时，执行 `python3 tools/test.py filetest dirtest seektest trunctest duptest unlinktest fulltest linktest symlinktest sh`，实测 10/10 通过。用例选择、超时和日志说明见 [README](README.md#自动化测试)。
+单独复查文件操作、目录、链接和 Shell 时，执行 `python3 tools/test.py filetest dirtest seektest trunctest duptest unlinktest fulltest linktest symlinktest sh`。这 10 个用例已包含在本次全量回归中。此前以 `af1e56c` 为基线的全量和单独回归分别通过 26/26 和 10/10。用例选择、超时和日志说明见 [README](README.md#自动化测试)。
 
 | 用例 | 脚本核对的内容 |
 | --- | --- |
@@ -288,6 +298,28 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 | 每次退出 | 核对所有用户进程结束、`all file systems unmounted.`、`init check memory pass.` 和 `Bye Bye!`。即使程序已经打印通过标记，随后发生 panic 也会判为失败 |
 
 完整回归还单独运行三个预期触发访存异常的程序。脚本核对故障进程号、异常类型和地址。`faultread` 与 `faultreadkernel` 分别读取 `0x0` 和 `0xFAC00000`。[testbss](user/testbss.c) 在越界写之前就打印 `testbss pass.`，脚本通过 `riscv64-unknown-elf-nm` 读取本次构建的 `bigarray` 地址和大小，确认写入异常发生在数组末尾之后 4096 字节处。
+
+### 6.7 同步与 Shell 专项验收
+
+在 `c025978` 的全程序镜像中启动 Shell。以下检查独立于 `make test`，各次会话退出时均通过文件系统卸载和内存回收检查。
+
+**删除后同步**　在 [unlinktest](user/unlinktest.c) 删除 `unlinktest.tmp` 的最后一个名称、旧描述符仍打开时，用 GDB 调用 `ifat_fsync`，返回 0。此次文件占用 34 号 inode 和两个数据块。
+
+| 同步后检查的位置 | inode 与 FAT 的实测值 |
+| --- | --- |
+| 当前挂载的内存表 | `nlinks` 为 0，首块为 255，块链为 255 → 256 → EOC |
+| Ramdisk 上的表 | 34 号 inode 的类型和首块号均为 0，块 255、256 的 FAT 表项均为 0 |
+
+保留原挂载，用 `mount_ifat` 从同一设备另建临时挂载，校验通过，随后 `unmount_ifat` 返回 0。继续执行原来的 `unlinktest`，旧描述符可读回原内容并再次写入，同名新文件的内容独立，最终打印 `unlinktest pass.`。
+
+| 检查场景 | 操作与结果 |
+| --- | --- |
+| 多进程重定向 | 执行 `forktest > out`，再用 `ls -l out` 查看。文件长度从修复前的 15 字节恢复到 453 字节，与 32 条子进程输出及结束标记的总长度一致 |
+| 嵌套脚本 | 用 `ls sh hello > cmds` 生成两行脚本。`sh cmds`、`sh < cmds` 和 `ls sh hello \| sh` 各输出一次 `hello pass.` |
+| 单独提供标准输入 | 用 `ls sh > sub` 和 `ls hello > in` 准备命令和数据。`ls hello \| sh sub` 和 `sh sub < in` 各输出一次 `hello pass.` |
+| 脚本退出状态 | GDB 在 `do_exit` 记录状态。脚本内容分别为 `ls absent`、`cd absent` 和 `hello \| ls absent` 时，`sh` 均返回 −16（`-E_NOENT`）。先执行失败的 `ls absent` 再执行 `hello` 时，脚本返回 0 |
+| ELF 入口 | GDB 将加载器读到的 `hello` 入口地址改为奇数，Shell 报告 `sh: invalid executable hello`。随后正常执行同一文件，输出 `hello pass.` |
+| 用户路径 | GDB 调用 `do_open`，传入前 4096 字节均非零的缓冲区时返回 `-E_TOO_BIG`，传入不可读地址时返回 `-E_INVAL` |
 
 ## 7. 设计来源与取舍
 
