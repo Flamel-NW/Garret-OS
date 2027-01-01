@@ -16,7 +16,7 @@
 #include "stat.h"
 
 #define HASH_SHIFT      10
-#define HASH_LIST_SIZE  (1 << 10)
+#define HASH_LIST_SIZE  (1 << HASH_SHIFT)
 
 #define USER_STACK_ALIGN       16  // RV64 psABI
 #define USER_STACK_INIT_PAGES  4
@@ -461,9 +461,9 @@ static i32 init_main(void* arg) {
 
 struct pcb* get_proc(i32 pid) {
     if (pid > 0 && pid < MAX_PID) {
-        struct list* list = &g_proc_list;
-        while ((list = list->next) != &g_proc_list) {
-            struct pcb* proc = LIST2PCB(list_link, list);
+        struct list* head = &g_hash_list[pid_hash(pid)];
+        for (struct list* list = head->next; list != head; list = list->next) {
+            struct pcb* proc = LIST2PCB(hash_link, list);
             if (proc->pid == pid)
                 return proc;
         }
