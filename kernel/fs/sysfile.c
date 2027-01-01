@@ -34,7 +34,7 @@ static i32 copy_path(struct vm_manager* vmm, char* dst, const char* src) {
         dst += len;
         remaining -= len;
     }
-    return -E_INVAL;
+    return -E_TOO_BIG;
 }
 
 i32 do_open(const char* user_path, u32 open_flags) {
