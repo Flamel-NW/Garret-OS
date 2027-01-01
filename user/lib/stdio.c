@@ -1,25 +1,31 @@
 #include "stdio.h"
 
+#include "errno.h"
 #include "stdlib.h"
 #include "string.h"
 #include "syscall.h"
 #include "unistd.h"
 
 
+i32 write_all(i32 fd, const void* buf, u64 len) {
+    const u8* src = buf;
+    while (len) {
+        u64 size = len < INT32_MAX ? len : INT32_MAX;
+        i32 ret = sys_write(fd, src, size);
+        if (ret <= 0)
+            return ret < 0 ? ret : -E_UNSPECIFIED;
+        src += ret;
+        len -= ret;
+    }
+    return 0;
+}
+
 void putch(char c) {
     sys_write(FD_STDOUT, &c, sizeof(c));
 }
 
 void putstr(const char* str) {
-    u64 len = strlen(str);
-    while (len) {
-        u64 size = len < INT32_MAX ? len : INT32_MAX;
-        i32 ret = sys_write(FD_STDOUT, str, size);
-        if (ret <= 0)
-            break;
-        str += ret;
-        len -= ret;
-    }
+    write_all(FD_STDOUT, str, strlen(str));
 }
 
 i32 getch(void) {

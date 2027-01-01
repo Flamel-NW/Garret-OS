@@ -9,6 +9,7 @@
 #define SH_WHITESPACE   " \t\r\n"
 #define SH_SYMBOLS      "<|>&;"
 #define TOKEN_WORD      'w'
+#define TOKEN_APPEND    '+'
 #define ASCII_ETX       0x03    // Ctrl+C
 
 
@@ -19,6 +20,7 @@ struct cmd_line {
 
 struct command {
     i32 argc;
+    u32 output_flags;
     const char** argv;
     const char* input;
     const char* output;
@@ -66,13 +68,22 @@ static i32 readline(i32 fd, const char* prompt, char** line_store) {
     return 1;
 }
 
-// 单词直接保存在原缓冲区中。符号返回自身，行尾返回 0。
+// 无论符号是否紧邻上一个单词，都只把连续两个 '>' 识别为追加。
+static i32 get_symbol(struct cmd_line* cmd, char symbol) {
+    if (symbol == '>' && *cmd->next == '>') {
+        cmd->next++;
+        return TOKEN_APPEND;
+    }
+    return symbol;
+}
+
+// 单词直接保存在原缓冲区中。单字符符号返回自身，行尾返回 0。
 static i32 gettoken(struct cmd_line* cmd, char** word_store) {
     *word_store = NULL;
     if (cmd->pending_symbol) {
         char symbol = cmd->pending_symbol;
         cmd->pending_symbol = '\0';
-        return symbol;
+        return get_symbol(cmd, symbol);
     }
 
     while (*cmd->next && strchr(SH_WHITESPACE, *cmd->next))
@@ -80,7 +91,7 @@ static i32 gettoken(struct cmd_line* cmd, char** word_store) {
     if (!*cmd->next)
         return 0;
     if (strchr(SH_SYMBOLS, *cmd->next))
-        return *cmd->next++;
+        return get_symbol(cmd, *cmd->next++);
 
     char* word = cmd->next;
     char* dst = word;
@@ -134,6 +145,7 @@ static i32 reopen(i32 fd, const char* path, u32 open_flags) {
 static i32 parse_cmd(struct cmd_line* cmd, struct command* command, const char** argv) {
     const char* input = NULL;
     const char* output = NULL;
+    u32 output_flags = O_WRONLY | O_CREATE | O_APPEND;
     i32 argc = 0;
     char* word;
     i32 token;
@@ -145,8 +157,11 @@ static i32 parse_cmd(struct cmd_line* cmd, struct command* command, const char**
                 return -E_TOO_BIG;
             }
             argv[argc++] = word;
-        } else if (token == '<' || token == '>') {
+        } else if (token == '<' || token == '>' || token == TOKEN_APPEND) {
             const char** path = token == '<' ? &input : &output;
+            // fork 后偏移独立，两种输出都要在写锁内追加。只有 > 在打开时截断一次。
+            if (token == '>')
+                output_flags |= O_TRUNC;
             token = gettoken(cmd, &word);
             if (token < 0)
                 break;
@@ -178,6 +193,7 @@ static i32 parse_cmd(struct cmd_line* cmd, struct command* command, const char**
     argv[argc] = NULL;
     *command = (struct command) {
         .argc = argc,
+        .output_flags = output_flags,
         .argv = argv,
         .input = input,
         .output = output,
@@ -211,7 +227,7 @@ static i32 run_cd(const struct command* command) {
     for (i32 i = 0; i < 2; i++) {
         if (!paths[i])
             continue;
-        i32 fd = sys_open(paths[i], i ? O_WRONLY | O_CREATE | O_TRUNC : O_RDONLY);
+        i32 fd = sys_open(paths[i], i ? command->output_flags : O_RDONLY);
         i32 ret = fd < 0 ? fd : sys_close(fd);
         if (ret) {
             putstr("sh: cannot redirect "); putstr(paths[i]);
@@ -257,9 +273,8 @@ static i32 runcmd(const struct command* command, i32 read_fd, i32 write_fd) {
             putstr("sh: cannot save stdout\n");
             return saved_stdout;
         }
-        // 只在重定向时截断一次。fork 复制偏移，后续各进程必须在写锁内定位到文件尾。
         i32 ret = command->output
-            ? reopen(FD_STDOUT, command->output, O_WRONLY | O_CREATE | O_TRUNC | O_APPEND)
+            ? reopen(FD_STDOUT, command->output, command->output_flags)
             : move_fd(write_fd, FD_STDOUT);
         if (ret) {
             move_fd(saved_stdout, FD_STDOUT);

@@ -5,6 +5,8 @@
 
 #define EOF     (-1)
 
+// 全部写完返回 0，短写时继续，无法推进时返回负错误码。
+i32 write_all(i32 fd, const void* buf, u64 len);
 void putch(char c);
 void putstr(const char* str);
 

@@ -17,12 +17,5 @@ i32 main(i32 argc, char* argv[]) {
         return len;
     }
     buf[len++] = '\n';
-    i32 written = 0;
-    while (written < len) {
-        i32 ret = sys_write(FD_STDOUT, buf + written, len - written);
-        if (ret <= 0)
-            return ret < 0 ? ret : -E_UNSPECIFIED;
-        written += ret;
-    }
-    return 0;
+    return write_all(FD_STDOUT, buf, len);
 }

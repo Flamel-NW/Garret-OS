@@ -1,4 +1,3 @@
-#include "errno.h"
 #include "stdio.h"
 #include "string.h"
 #include "syscall.h"
@@ -14,12 +13,5 @@ i32 main(void) {
 
     u64 len = strlen(path);
     path[len++] = '\n';
-    u64 written = 0;
-    while (written < len) {
-        ret = sys_write(FD_STDOUT, path + written, len - written);
-        if (ret <= 0)
-            return ret < 0 ? ret : -E_UNSPECIFIED;
-        written += ret;
-    }
-    return 0;
+    return write_all(FD_STDOUT, path, len);
 }
