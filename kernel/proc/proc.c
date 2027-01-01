@@ -395,11 +395,14 @@ static i32 init_main(void* arg) {
     putstr(", name = "); putstr(g_curr_proc->name); putch('\n');
     putstr("arg: "); putstr((const char*) arg); putch('\n');
 
+    // 小对象可共用一个物理页，页数不变时仍需检查页内空闲空间。
     u64 num_free_pages = count_free_pages();
+    u64 free_slob_bytes = count_free_slob_bytes();
 
     test_phi_sem();
     test_phi_cond();
     ASSERT(num_free_pages == count_free_pages());
+    ASSERT(free_slob_bytes == count_free_slob_bytes());
     putstr("test_phi succeed!\n\n");
 
     i32 ret = set_bootfs("disk:");
@@ -409,6 +412,7 @@ static i32 init_main(void* arg) {
     }
 
     num_free_pages = count_free_pages();
+    free_slob_bytes = count_free_slob_bytes();
 
     i32 pid = kernel_proc(user_main, NULL, 0);
     if (pid <= 0) 
@@ -429,6 +433,7 @@ static i32 init_main(void* arg) {
     ASSERT(g_proc_list.next == &(g_init_proc->list_link));
     ASSERT(g_proc_list.prev == &(g_init_proc->list_link));
     ASSERT(num_free_pages == count_free_pages());
+    ASSERT(free_slob_bytes == count_free_slob_bytes());
 
     // 卸载前释放启动根、init 的工作目录和全部文件描述符。
     set_bootfs(NULL);

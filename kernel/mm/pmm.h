@@ -127,8 +127,13 @@ i32 add_page(pte_t* p_gpt, struct page* page, u64 addr, u32 flags);
 // del_page - free an page struct which is related addr and clean(invalidate) pte which is related addr
 void del_page(pte_t* p_gpt, u64 addr);
 
+// 内核堆按 16 字节对齐。需要整页或连续物理页时可直接使用 alloc_pages()。
+// malloc(0) 和分配失败返回 NULL。free(NULL, n) 无操作，其余必须传入原申请大小。
 void* malloc(u64 n);
 void free(void* ptr, u64 n);
+
+// SLOB 页中还可分配的字节数，不包含已归还给页分配器的整页。
+u64 count_free_slob_bytes();
 
 // alloc_page_gpte - allocate a page size memory & setup an addr map in a gigapage
 struct page* alloc_page_gpte(pte_t* p_gpt, u64 addr, u32 flags);

@@ -62,7 +62,7 @@ static void best_fit_free_pages(struct page* base, u64 n) {
     ASSERT(n > 0);
     struct page* p = base;
     for ( ; p < base + n; p++) {
-        ASSERT((p->flags & (PAGE_RESERVED | PAGE_PROPERTY)) == 0);
+        ASSERT((p->flags & (PAGE_RESERVED | PAGE_PROPERTY | PAGE_SLOB)) == 0);
         p->flags = p->ref = 0;
     }
     base->property = n;

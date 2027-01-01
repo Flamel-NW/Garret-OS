@@ -297,19 +297,6 @@ struct page* alloc_page_gpte(pte_t* p_gpt, u64 addr, u32 flags) {
     return page;
 }
 
-void* malloc(u64 n) {
-    u64 num_pages = (roundup(n, PAGE_SIZE)) >> PAGE_SHIFT;
-    ASSERT(num_pages > 0 && num_pages < g_num_free_pages);
-    struct page* page = alloc_pages(num_pages);
-    return page ? (void*) page2va(page) : NULL;
-}
-
-void free(void* ptr, u64 n) {
-    u64 num_pages = (roundup(n, PAGE_SIZE)) >> PAGE_SHIFT;
-    ASSERT(num_pages > 0 && num_pages < g_num_free_pages);
-    free_pages(va2page((u64) ptr), num_pages);
-}
-
 static void test_page() {
     u64 num_free_pages = count_free_pages();
 

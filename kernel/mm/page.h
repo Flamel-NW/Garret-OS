@@ -106,6 +106,9 @@ struct page {
 // then this page and the memory block is alloced. Or this page isn't the head page;
 #define PAGE_PROPERTY   0x00000002
 
+// 由 SLOB 管理的物理页，所有小块释放后才归还页分配器。
+#define PAGE_SLOB       0x00000004
+
 #define LIST2PAGE(member, list)     \
     TO_STRUCT(struct page, member, (list))
 
