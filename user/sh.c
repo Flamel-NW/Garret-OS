@@ -525,6 +525,17 @@ static i32 open_script(const char* path, bool* interactive, u64* remaining) {
     return fd;
 }
 
+// iFAT 的 fsync 会同步整卷。命令即使失败也可能已经创建、截断了重定向文件。
+static i32 sync_root() {
+    i32 fd = sys_open("/", O_RDONLY);
+    if (fd < 0)
+        return fd;
+
+    i32 ret = sys_fsync(fd);
+    i32 close_ret = sys_close(fd);
+    return ret ? ret : close_ret;
+}
+
 i32 main(i32 argc, char* argv[]) {
     // 外部程序传入的输出文件可能未设置 O_APPEND。先启用追加，再让 fork 和
     // 2>&1 复制该标志，避免各自独立的文件偏移在同一条命令内覆盖彼此的输出。
@@ -557,9 +568,17 @@ i32 main(i32 argc, char* argv[]) {
     }
     i32 status = 0;
     char* next = NULL;
+    bool need_sync = false;
     while (true) {
         char* line = next;
         if (!line) {
+            // 同一输入行的各段管道都已结束，再刷盘并显示下一次提示符。
+            if (need_sync) {
+                i32 ret = sync_root();
+                if (ret)
+                    report_file_error("sh: cannot sync /", NULL, ret);
+                need_sync = false;
+            }
             i32 ret = readline(fd, &remaining, echo_fd, &line);
             if (ret <= 0) {
                 if (ret < 0 || interactive)
@@ -581,6 +600,8 @@ i32 main(i32 argc, char* argv[]) {
         i32 count = parse_pipeline(line, cmds, args);
         // 失败后仍可执行下一条命令。脚本以最后一条非空命令的状态退出。
         status = count < 0 ? count : run_pipeline(cmds, count);
+        if (interactive && count > 0)
+            need_sync = true;
     }
     if (echo_fd >= 0)
         sys_close(echo_fd);
