@@ -48,7 +48,7 @@ struct vm_manager {
     struct vm_area* vma_curr;   // current accessed vma, used for speed purpose
     pte_t* p_gpt;               // the GPT of these vma
     u32 vma_count;              // the count of these vma
-    struct list* pra_list;      // the private data for swap manager
+    struct list pra_list;       // 当前地址空间独立的换页队列
     u32 use_count;              // the number off process which shared the vmm
     struct semaphore sem;       // mutex for using dup_vmm fun to duplicate the vmm
     i32 owner_pid;

@@ -7,25 +7,30 @@
 #include "vmm.h"
 
 
-static struct list g_pra_list;
-
-// fifo_init_vmm - init g_pra_list and let vmm->pra_list point to the addr of g_pra_list.
-//                 Now, from the memory control struct vmm, we can access FIFO PRA
 static void fifo_init_vmm(struct vm_manager* vmm) {
-    init_list(&g_pra_list);
-    vmm->pra_list = &g_pra_list;
+    init_list(&vmm->pra_list);
 }
 
-static void fifo_set_unswappable(struct vm_manager* vmm, struct page* page) { }
+static void fifo_set_unswappable(struct vm_manager* vmm, struct page* page) {
+    struct list* head = &vmm->pra_list;
+    for (struct list* list = head->next; list != head; list = list->next) {
+        if (list == &page->pra_link) {
+            del_list(list);
+            init_list(list);
+            return;
+        }
+    }
+}
 
 static void fifo_set_swappable(struct vm_manager* vmm, struct page* page) {
-    add_list(vmm->pra_list, vmm->pra_list->next, &page->pra_link);
+    add_list(&vmm->pra_list, vmm->pra_list.next, &page->pra_link);
 }
 
 static void fifo_swap_out_page(struct vm_manager* vmm, struct page** p_page) {
-    ASSERT(!list_empty(vmm->pra_list));
-    struct list* list = vmm->pra_list->prev;
+    ASSERT(!list_empty(&vmm->pra_list));
+    struct list* list = vmm->pra_list.prev;
     del_list(list);
+    init_list(list);
     *p_page = LIST2PAGE(pra_link, list);
 }
 

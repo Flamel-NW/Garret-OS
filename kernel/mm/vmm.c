@@ -32,8 +32,8 @@ struct vm_manager* init_vmm() {
 
         if (g_swap_init_flag)
             swap_init_vmm(vmm);
-        else 
-            vmm->pra_list = NULL;
+        else
+            init_list(&vmm->pra_list);
 
         vmm->use_count = 0;
         init_sem(&(vmm->sem), 1);
@@ -60,8 +60,10 @@ void del_test_vmm(struct vm_manager* vmm) {
     ASSERT(vma->vm_end <= MP_SIZE);
 
     g_test_vmm = NULL;
-    if (vmm->pra_list)
-        init_list(vmm->pra_list);
+    while (!list_empty(&vmm->pra_list)) {
+        struct page* page = LIST2PAGE(pra_link, vmm->pra_list.next);
+        swap_set_unswappable(vmm, page);
+    }
 
     // del_page() 只回收驻留页，已换出的页表项没有对应的物理页。
     for (u64 addr = vma->vm_start; addr < vma->vm_end; addr += PAGE_SIZE)
