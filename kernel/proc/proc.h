@@ -67,6 +67,8 @@
 #define WAIT_CHILD      (0x00000001 | WAIT_INT)     // wait child process
 #define WAIT_TIMER      (0x00000002 | WAIT_INT)     // wait timer
 #define WAIT_KBD        (0x00000004 | WAIT_INT)     // wait keyboard input
+#define WAIT_PIPE_READ  (0x00000008 | WAIT_INT)     // wait for pipe data
+#define WAIT_PIPE_WRITE (0x00000010 | WAIT_INT)     // wait for pipe space
 
 #define PROC_FLAG_EXIT  0x00000001                  // getting shutdown
 

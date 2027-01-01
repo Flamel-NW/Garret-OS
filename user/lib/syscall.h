@@ -31,5 +31,7 @@ i32 sys_getcwd(char* buf, u64 len);
 i32 sys_unlink(const char* path);
 i32 sys_get_dir_entry(i32 fd, struct dirent* dirent);
 i32 sys_dup(i32 from_fd, i32 to_fd);
+// 成功返回 0，fds[0] 为读端，fds[1] 为写端。
+i32 sys_pipe(i32 fds[2]);
 
 #endif // __USER_LIB_SYSCALL_H__

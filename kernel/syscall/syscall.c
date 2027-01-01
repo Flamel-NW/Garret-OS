@@ -128,6 +128,11 @@ static i32 sys_dup(u64 arg[]) {
     return dup_file(from_fd, to_fd);
 }
 
+static i32 sys_pipe(u64 arg[]) {
+    i32* user_fds = (i32*) arg[0];
+    return do_pipe(user_fds);
+}
+
 static i32 (*syscalls[]) (u64 arg[]) = {
     [SYS_EXIT]          = sys_exit,
     [SYS_FORK]          = sys_fork,
@@ -150,6 +155,7 @@ static i32 (*syscalls[]) (u64 arg[]) = {
     [SYS_UNLINK]        = sys_unlink,
     [SYS_GET_DIR_ENTRY] = sys_get_dir_entry,
     [SYS_DUP]           = sys_dup,
+    [SYS_PIPE]          = sys_pipe,
 };
 
 void syscall() {

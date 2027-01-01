@@ -11,6 +11,7 @@
 #include "stat.h"
 #include "iobuf.h"
 #include "dirent.h"
+#include "pipe.h"
 
 
 void init_fd_array(struct file* fd_array) {
@@ -185,6 +186,48 @@ i32 open_file(char* path, u32 open_flags) {
     return fd;
 }
 
+i32 open_pipe(i32 fds[2]) {
+    if (!fds)
+        return -E_INVAL;
+
+    struct file_manager* fm = g_curr_proc->fm;
+    struct file* files[2];
+
+    // 先预留两个槽位，创建管道期间保持 FD_INIT，避免其他进程只看到一端。
+    down(&fm->sem);
+    i32 ret = alloc_fd_entry(FD_AUTO, &files[0]);
+    if (!ret) {
+        ret = alloc_fd_entry(FD_AUTO, &files[1]);
+        if (ret)
+            free_fd_entry(files[0]);
+    }
+    up(&fm->sem);
+    if (ret)
+        return ret;
+
+    struct inode* nodes[2];
+    ret = create_pipe(&nodes[0], &nodes[1]);
+
+    down(&fm->sem);
+    if (ret) {
+        free_fd_entry(files[0]);
+        free_fd_entry(files[1]);
+    } else {
+        for (u32 i = 0; i < 2; i++) {
+            struct file* file = files[i];
+            file->node = nodes[i];
+            file->offset = 0;
+            file->writable = inode2pipe(file->node)->writable;
+            file->readable = !file->writable;
+            file->append = false;
+            open_fd_entry(file);
+            fds[i] = file->fd;
+        }
+    }
+    up(&fm->sem);
+    return ret;
+}
+
 i32 close_file(i32 fd) {
     struct file_manager* fm = g_curr_proc->fm;
     struct file* file;
@@ -216,7 +259,8 @@ i32 read_file(i32 fd, void* base, u64 len, u64* copied) {
     }
 
     acquire_fd_entry(file);
-    i64 offset = file->offset;
+    bool is_pipe = check_inode_type(file->node, INODE_PIPE);
+    i64 offset = is_pipe ? 0 : file->offset;
     up(&fm->sem);
 
     struct iobuf iob;
@@ -227,7 +271,7 @@ i32 read_file(i32 fd, void* base, u64 len, u64* copied) {
     *copied = used;
 
     down(&fm->sem);
-    if (file->state == FD_OPENED) {
+    if (!is_pipe && file->state == FD_OPENED) {
         if (file->offset >= 0 && used <= (u64) (INT64_MAX - file->offset))
             file->offset += (i64) used;
         else if (!ret)
@@ -254,9 +298,10 @@ i32 acquire_file_write(i32 fd, struct file** file_store) {
     acquire_fd_entry(file);
     up(&fm->sem);
 
+    bool is_pipe = check_inode_type(file->node, INODE_PIPE);
     if (!file->writable) {
         u32 type;
-        ret = get_inode_type(file->node, &type);
+        ret = is_pipe ? -E_INVAL : get_inode_type(file->node, &type);
 
         down(&fm->sem);
         release_fd_entry(file);
@@ -267,34 +312,44 @@ i32 acquire_file_write(i32 fd, struct file** file_store) {
         return (type & S_IFMT) == S_IFDIR ? -E_IS_DIR : -E_INVAL;
     }
 
-    down(&file->node->write_sem);
+    // 管道在 pipe_write() 内等待空间，其他写者也应能进入可中断等待。
+    if (!is_pipe)
+        down(&file->node->write_sem);
     *file_store = file;
     return 0;
 }
 
 void release_file_write(struct file* file) {
     struct file_manager* fm = g_curr_proc->fm;
-    up(&file->node->write_sem);
+    if (!check_inode_type(file->node, INODE_PIPE))
+        up(&file->node->write_sem);
 
     down(&fm->sem);
     release_fd_entry(file);
     up(&fm->sem);
 }
 
-// 调用方已通过 acquire_file_write() 取得文件引用和写锁。
+// 调用方已通过 acquire_file_write() 取得文件引用，非管道还持有写锁。
 i32 write_fd_entry(struct file* file, void* base, u64 len, u64* copied) {
     struct file_manager* fm = g_curr_proc->fm;
     struct iobuf iob;
 
-    down(&fm->sem);
-    init_iobuf(&iob, base, len, (u64) file->offset);
-    iob.append = file->append;
-    up(&fm->sem);
+    bool is_pipe = check_inode_type(file->node, INODE_PIPE);
+    if (is_pipe) {
+        init_iobuf(&iob, base, len, 0);
+    } else {
+        down(&fm->sem);
+        init_iobuf(&iob, base, len, (u64) file->offset);
+        iob.append = file->append;
+        up(&fm->sem);
+    }
 
     i32 ret = write_inode(file->node, &iob);
 
     u64 used = iobuf_used(&iob);
     *copied = used;
+    if (is_pipe)
+        return ret;
 
     down(&fm->sem);
     // 并发 close 后槽位仍由本次写入持有，后续分段仍需使用更新后的偏移。
@@ -338,9 +393,9 @@ i32 seek_file(i32 fd, i64 offset, i32 whence) {
 
     down(&fm->sem);
     i32 ret = get_fd_entry(fd, &file);
-    if (ret) {
+    if (ret || check_inode_type(file->node, INODE_PIPE)) {
         up(&fm->sem);
-        return ret;
+        return ret ? ret : -E_SEEK;
     }
 
     acquire_fd_entry(file);
@@ -385,6 +440,11 @@ i32 fstat_file(i32 fd, struct stat* stat) {
 
     down(&fm->sem);
     i32 ret = get_fd_entry(fd, &file);
+    if (!ret && check_inode_type(file->node, INODE_PIPE)) {
+        *stat = (struct stat) { .st_mode = S_IFIFO };
+        up(&fm->sem);
+        return 0;
+    }
     if (ret || !file->node->ops->fstat) {
         up(&fm->sem);
         return ret ? ret : -E_UNIMP;

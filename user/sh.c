@@ -17,6 +17,13 @@ struct cmd_line {
     char pending_symbol;
 };
 
+struct command {
+    i32 argc;
+    const char** argv;
+    const char* input;
+    const char* output;
+};
+
 // prompt 为 NULL 时不显示提示符，也不回显输入。
 static char* readline(const char* prompt) {
     static char buf[SH_BUF_SIZE];
@@ -122,16 +129,15 @@ static i32 reopen(i32 fd, const char* path, u32 open_flags) {
     return ret;
 }
 
-static i32 runcmd(char* line) {
-    struct cmd_line cmd = { .next = line };
-    const char* argv[MAX_EXEC_ARG_COUNT + 1];
+// 每次解析一段，返回分隔符 '|'、行尾 0 或负错误码。
+static i32 parse_cmd(struct cmd_line* cmd, struct command* command, const char** argv) {
     const char* input = NULL;
     const char* output = NULL;
     i32 argc = 0;
     char* word;
     i32 token;
 
-    while ((token = gettoken(&cmd, &word)) > 0) {
+    while ((token = gettoken(cmd, &word)) > 0 && token != '|') {
         if (token == TOKEN_WORD) {
             if (argc == MAX_EXEC_ARG_COUNT) {
                 putstr("sh: too many arguments\n");
@@ -140,7 +146,7 @@ static i32 runcmd(char* line) {
             argv[argc++] = word;
         } else if (token == '<' || token == '>') {
             const char** path = token == '<' ? &input : &output;
-            token = gettoken(&cmd, &word);
+            token = gettoken(cmd, &word);
             if (token < 0)
                 break;
             if (token != TOKEN_WORD || !*word) {
@@ -163,53 +169,214 @@ static i32 runcmd(char* line) {
         putstr("sh: unmatched double quote\n");
         return token;
     }
-    if (!argc && !input && !output)
-        return 0;
     if (!argc || !*argv[0]) {
         putstr("sh: empty command name\n");
         return -E_INVAL;
     }
 
-    // 先检查完整命令并打开输入，避免语法错误或输入失败时截断输出文件。
-    if (input) {
-        i32 ret = reopen(FD_STDIN, input, O_RDONLY);
+    argv[argc] = NULL;
+    *command = (struct command) {
+        .argc = argc,
+        .argv = argv,
+        .input = input,
+        .output = output,
+    };
+    return token;
+}
+
+static i32 parse_pipeline(char* line, struct command* cmds, const char** argv) {
+    struct cmd_line cmd = { .next = line };
+    i32 count = 0;
+    i32 token;
+    do {
+        struct command* command = &cmds[count];
+        token = parse_cmd(&cmd, command, argv);
+        if (token < 0)
+            return token;
+        argv += command->argc + 1;
+        count++;
+    } while (token == '|');
+    return count;
+}
+
+static i32 runcmd(const struct command* command, i32 read_fd, i32 write_fd) {
+    // 显式重定向优先，尽早释放被覆盖的管道端，让对端能收到 EOF 或断管错误。
+    if (command->input && read_fd >= 0)
+        sys_close(read_fd);
+    if (command->output && write_fd >= 0)
+        sys_close(write_fd);
+
+    // 先打开输入，避免输入失败时截断输出文件。
+    if (command->input) {
+        i32 ret = reopen(FD_STDIN, command->input, O_RDONLY);
         if (ret)
             return ret;
+    } else if (read_fd >= 0) {
+        i32 ret = move_fd(read_fd, FD_STDIN);
+        if (ret) {
+            putstr("sh: cannot connect pipe input\n");
+            return ret;
+        }
     }
 
-    // exec 成功时内核会关闭备份。失败时恢复标准输出，避免错误信息写入文件。
+    // exec 成功时内核会关闭备份。失败时恢复标准输出，避免错误信息写入文件或管道。
     i32 saved_stdout = -1;
-    if (output) {
+    if (command->output || write_fd >= 0) {
         saved_stdout = sys_dup(FD_STDOUT, FD_AUTO);
         if (saved_stdout < 0) {
             putstr("sh: cannot save stdout\n");
             return saved_stdout;
         }
-        i32 ret = reopen(FD_STDOUT, output, O_WRONLY | O_CREATE | O_TRUNC);
+        i32 ret = command->output
+            ? reopen(FD_STDOUT, command->output, O_WRONLY | O_CREATE | O_TRUNC)
+            : move_fd(write_fd, FD_STDOUT);
         if (ret) {
-            sys_close(saved_stdout);
+            move_fd(saved_stdout, FD_STDOUT);
+            if (!command->output)
+                putstr("sh: cannot connect pipe output\n");
             return ret;
         }
     }
 
     // 参数字符串仍在输入缓冲区中，sys_exec 会在替换地址空间前复制它们。
-    argv[argc] = NULL;
-    i32 ret = sys_exec(argv[0], strlen(argv[0]), argc, argv);
+    const char* path = command->argv[0];
+    i32 ret = sys_exec(path, strlen(path), command->argc, command->argv);
     if (saved_stdout >= 0)
         move_fd(saved_stdout, FD_STDOUT);
     if (ret) {
-        putstr("sh: cannot execute "); putstr(argv[0]);
+        putstr("sh: cannot execute "); putstr(path);
         putstr(", error "); put_i64(ret, 10); putch('\n');
     }
     return ret;
 }
 
-// 父进程保留同一行的后续命令，双引号内的分号留给 gettoken 处理。
-static char* split_cmd(char* line) {
+// 上游 exec 成功会关闭标准输出备份，失败则向备份写入诊断后退出。
+// 只等备份关闭，不等程序执行完毕，此时上游可以阻塞在数据管道上。
+static i32 collect_errors(i32 fds[2]) {
+    sys_close(fds[1]);
+    char buf[MAX_FILE_NAME_LEN + 1];
+    i32 len;
+    while ((len = sys_read(fds[0], buf, sizeof(buf) - 1)) > 0) {
+        buf[len] = '\0';
+        putstr(buf);
+    }
+    sys_close(fds[0]);
+    return len;
+}
+
+static i32 wait_pipeline(const i32* pids, i32 count, bool is_output_file) {
+    // 所有段都启动后才能等待，否则写端可能在读者启动前就填满管道。
+    i32 wait_ret = 0;
+    bool invalid_exec = false;
+    for (i32 i = 0; i < count; i++) {
+        i32 status;
+        i32 ret = sys_wait(pids[i], &status);
+        if (ret) {
+            // 退出码写回失败时，子进程仍可回收。
+            if (ret == -E_INVAL)
+                sys_wait(pids[i], NULL);
+            wait_ret = ret;
+        } else if (status == -E_INVAL_ELF) {
+            // 校验 ELF 时旧地址空间已释放，子进程无法返回 runcmd 报错。
+            invalid_exec = true;
+        }
+    }
+
+    // fork 后父子进程的偏移量独立，后续输出不能覆盖子进程写入的内容。
+    if (is_output_file) {
+        i32 ret = sys_seek(FD_STDOUT, 0, SEEK_END);
+        if (ret)
+            return ret;
+    }
+    if (wait_ret) {
+        putstr("sh: wait failed, error "); put_i64(wait_ret, 10); putch('\n');
+    }
+    if (invalid_exec)
+        putstr("sh: invalid executable\n");
+    return 0;
+}
+
+static i32 run_pipeline(const struct command* cmds, i32 count, bool is_output_file) {
+    // 普通文件的偏移量不共享。由父进程先写上游的启动错误，末段再继承更新后的偏移。
+    i32 errors[2] = { -1, -1 };
+    if (is_output_file && count > 1) {
+        i32 ret = sys_pipe(errors);
+        if (ret) {
+            putstr("sh: pipe failed, error "); put_i64(ret, 10); putch('\n');
+            return 0;
+        }
+    }
+
+    i32 pids[count];
+    i32 started = 0;
+    i32 read_fd = -1;
+    while (started < count) {
+        i32 fds[2] = { -1, -1 };
+        if (started + 1 < count) {
+            i32 ret = sys_pipe(fds);
+            if (ret) {
+                putstr("sh: pipe failed, error "); put_i64(ret, 10); putch('\n');
+                break;
+            }
+        } else if (errors[0] >= 0) {
+            i32 ret = collect_errors(errors);
+            errors[0] = -1;
+            if (ret) {
+                putstr("sh: cannot read pipe errors\n");
+                break;
+            }
+        }
+
+        i32 pid = sys_fork();
+        if (!pid) {
+            if (fds[0] >= 0)
+                sys_close(fds[0]);
+            if (errors[0] >= 0) {
+                sys_close(errors[0]);
+                i32 ret = move_fd(errors[1], FD_STDOUT);
+                if (ret)
+                    sys_exit(ret);
+            }
+            sys_exit(runcmd(&cmds[started], read_fd, fds[1]));
+        }
+
+        // 父进程只保留下一段的读端，后续子进程不能继承前面管道的写端。
+        if (read_fd >= 0)
+            sys_close(read_fd);
+        if (fds[1] >= 0)
+            sys_close(fds[1]);
+        read_fd = fds[0];
+        if (pid < 0) {
+            putstr("sh: fork failed, error "); put_i64(pid, 10); putch('\n');
+            break;
+        }
+        pids[started++] = pid;
+    }
+
+    // 创建中途失败时，已启动的命令还可能阻塞在终端输入上。
+    if (read_fd >= 0)
+        sys_close(read_fd);
+    if (errors[0] >= 0) {
+        sys_close(errors[0]);
+        sys_close(errors[1]);
+    }
+    if (started < count) {
+        for (i32 i = 0; i < started; i++)
+            sys_kill(pids[i]);
+    }
+
+    return wait_pipeline(pids, started, is_output_file);
+}
+
+// 分号分隔整条管道，双引号内的分号和竖线都属于单词。
+static char* split_cmd(char* line, u64* num_cmds) {
+    *num_cmds = 1;
     bool is_quoted = false;
     while (*line) {
         if (*line == '"')
             is_quoted = !is_quoted;
+        else if (*line == '|' && !is_quoted)
+            (*num_cmds)++;
         else if (*line == ';' && !is_quoted) {
             *line = '\0';
             return line + 1;
@@ -239,44 +406,32 @@ i32 main(i32 argc, char* argv[]) {
         putstr("sh: input is a directory\n");
         return -E_IS_DIR;
     }
-    bool is_input_file = argc == 2 || (stat.st_mode & S_IFMT) == S_IFREG;
+    bool interactive = argc == 1 && (stat.st_mode & S_IFMT) == S_IFCHR;
     bool is_output_file = !sys_fstat(FD_STDOUT, &stat) && (stat.st_mode & S_IFMT) == S_IFREG;
 
-    const char* prompt = is_input_file ? NULL : "$ ";
+    const char* prompt = interactive ? "$ " : NULL;
     char* next = NULL;
     while (true) {
         char* line = next ? next : readline(prompt);
         if (!line)
             break;
-        next = split_cmd(line);
+        u64 num_cmds;
+        next = split_cmd(line, &num_cmds);
         while (*line && strchr(SH_WHITESPACE, *line))
             line++;
         if (!*line)
             continue;
 
-        i32 pid = sys_fork();
-        if (pid < 0) {
-            putstr("sh: fork failed, error "); put_i64(pid, 10); putch('\n');
+        // 各段共用参数表，每段的 NULL 结束符可由分隔符和行尾计入。
+        u64 slots = num_cmds * (MAX_EXEC_ARG_COUNT + 1);
+        struct command cmds[num_cmds];
+        const char* args[slots < SH_BUF_SIZE ? slots : SH_BUF_SIZE];
+        i32 count = parse_pipeline(line, cmds, args);
+        if (count < 0)
             continue;
-        }
-        // 执行失败时从子进程的 main 返回，由 user_main 调用 sys_exit。
-        if (!pid)
-            return runcmd(line);
-
-        i32 status;
-        ret = sys_wait(pid, &status);
-        // fork 后父子进程的偏移量独立，后续输出不能覆盖子进程写入的内容。
-        if (is_output_file) {
-            i32 seek_ret = sys_seek(FD_STDOUT, 0, SEEK_END);
-            if (seek_ret)
-                return seek_ret;
-        }
-        if (ret) {
-            putstr("sh: wait failed, error "); put_i64(ret, 10); putch('\n');
-        } else if (status == -E_INVAL_ELF) {
-            // 校验 ELF 时旧地址空间已释放，子进程无法返回 runcmd 报错。
-            putstr("sh: invalid executable\n");
-        }
+        ret = run_pipeline(cmds, count, is_output_file);
+        if (ret)
+            return ret;
     }
     return 0;
 }

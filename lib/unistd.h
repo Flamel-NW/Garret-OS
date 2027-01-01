@@ -32,6 +32,7 @@
 #define SYS_UNLINK          122
 #define SYS_GET_DIR_ENTRY   128
 #define SYS_DUP             130
+#define SYS_PIPE            131
 
 /* SYS_FORK flags */
 #define CLONE_VM            0x00000001  // set if VM shared between processes

@@ -9,6 +9,7 @@
 #define S_IFLNK     030000      // symbolic link
 #define S_IFCHR     040000      // character device
 #define S_IFBLK     050000      // block device
+#define S_IFIFO     060000      // FIFO or pipe
 
 struct stat {
     u32 st_mode;        // file type and permissions

@@ -33,11 +33,12 @@ void dup_fd_entry(struct file* from, struct file* to);
 bool check_fd_access(i32 fd, bool readable, bool writable);
 
 i32 open_file(char* path, u32 open_flags);
+i32 open_pipe(i32 fds[2]);
 i32 close_file(i32 fd);
 i32 read_file(i32 fd, void* base, u64 len, u64* copied);
 i32 write_file(i32 fd, void* base, u64 len, u64* copied);
 
-// 分段写入时只获取一次文件引用和 inode 写锁，所有分段结束后统一释放。
+// 分段写入共用一次文件引用，非管道还持有 inode 写锁，所有分段结束后统一释放。
 i32 acquire_file_write(i32 fd, struct file** file_store);
 i32 write_fd_entry(struct file* file, void* base, u64 len, u64* copied);
 void release_file_write(struct file* file);

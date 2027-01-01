@@ -107,3 +107,7 @@ i32 sys_get_dir_entry(i32 fd, struct dirent* dirent) {
 i32 sys_dup(i32 from_fd, i32 to_fd) {
     return syscall(SYS_DUP, from_fd, to_fd, 0, 0, 0);
 }
+
+i32 sys_pipe(i32 fds[2]) {
+    return syscall(SYS_PIPE, (u64) fds, 0, 0, 0, 0);
+}

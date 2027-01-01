@@ -29,5 +29,6 @@
 #define E_EXISTS            23      // File/Directory Already Exists
 #define E_NOT_EMPTY         24      // Directory is Not Empty
 #define E_NO_SPACE          25      // No space left on device
+#define E_PIPE              26      // Broken pipe
 
 #endif // __LIB_ERRNO_H__

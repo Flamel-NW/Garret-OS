@@ -11,6 +11,7 @@
 #include "dirent.h"
 #include "iobuf.h"
 #include "vfs.h"
+#include "pipe.h"
 
 
 static i32 copy_path(struct vm_manager* vmm, char* dst, const char* src) {
@@ -57,6 +58,44 @@ i32 do_open(const char* user_path, u32 open_flags) {
     return ret;
 }
 
+// 调用方持有 vmm 锁。先补齐可写页，返回从起点开始连续可写的字节数。
+static u64 prepare_pipe_output(struct vm_manager* vmm, void* dst, u64 len) {
+    u64 ready = 0;
+    while (ready < len) {
+        u64 addr = (u64) dst + ready;
+        if (!get_user_page(vmm, addr, true))
+            break;
+        u64 size = PAGE_SIZE - get_offset(addr);
+        if (size > len - ready)
+            size = len - ready;
+        ready += size;
+    }
+    return ready;
+}
+
+i32 do_pipe(i32 user_fds[2]) {
+    struct vm_manager* vmm = g_curr_proc->vmm;
+    if (!vmm || !user_fds)
+        return -E_INVAL;
+
+    i32 fds[2];
+    i32 ret = open_pipe(fds);
+    if (ret)
+        return ret;
+
+    // 数组可能跨页，先确认两端都能写回，避免只写入第一个描述符。
+    lock_vmm(vmm);
+    bool copied = prepare_pipe_output(vmm, user_fds, sizeof(fds)) == sizeof(fds) &&
+                  copy_to_user(vmm, user_fds, fds, sizeof(fds));
+    unlock_vmm(vmm);
+    if (!copied) {
+        close_file(fds[0]);
+        close_file(fds[1]);
+        return -E_INVAL;
+    }
+    return 0;
+}
+
 i32 do_unlink(const char* user_path) {
     struct vm_manager* vmm = g_curr_proc->vmm;
     if (!vmm || !user_path)
@@ -90,6 +129,19 @@ i32 do_read(i32 fd, void* user_buf, u64 len) {
     if (!check_fd_access(fd, true, false))
         return -E_INVAL;
 
+    struct stat stat;
+    bool is_pipe = !fstat_file(fd, &stat) && (stat.st_mode & S_IFMT) == S_IFIFO;
+    if (is_pipe) {
+        // 管道读出的数据无法退回。只准备一批数据的目标页，阻塞时不持有 vmm 锁。
+        if (len > PIPE_BUF_SIZE)
+            len = PIPE_BUF_SIZE;
+        lock_vmm(vmm);
+        len = prepare_pipe_output(vmm, user_buf, len);
+        unlock_vmm(vmm);
+        if (!len)
+            return -E_INVAL;
+    }
+
     struct page* page = alloc_page();
     if (!page)
         return -E_NO_MEM;
@@ -116,7 +168,8 @@ i32 do_read(i32 fd, void* user_buf, u64 len) {
             ret = -E_INVAL;
         unlock_vmm(vmm);
 
-        if (ret)
+        // 写端仍打开时，再次读取空管道会阻塞。
+        if (ret || is_pipe)
             break;
     }
 

@@ -408,7 +408,7 @@ bool check_vmm(struct vm_manager* vmm, u64 addr, u64 len, bool write) {
 }
 
 // 调用者持有 vmm 锁。返回的页仅供锁内复制使用，不增加引用计数。
-static struct page* get_user_page(struct vm_manager* vmm, u64 addr, bool write) {
+struct page* get_user_page(struct vm_manager* vmm, u64 addr, bool write) {
     if (!vmm || !vmm->p_gpt || !check_vmm(vmm, addr, 1, write))
         return NULL;
 

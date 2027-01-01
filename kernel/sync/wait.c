@@ -1,6 +1,7 @@
 #include "wait.h"
 
 #include "schedule.h"
+#include "sync.h"
 
 
 void init_wait(struct wait* wait, struct pcb* proc) {
@@ -65,12 +66,19 @@ void wakeup_first(struct list* wait_queue, u32 wakeup_state, bool del) {
 }
 
 void wakeup_queue(struct list* wait_queue, u32 wakeup_state, bool del) {
-    struct wait* wait;
-    struct wait* next_wait;
-    for (wait = wait_queue_first(wait_queue) ; wait; wait = next_wait) {
-        next_wait = del ? wait_queue_first(wait_queue) : wait_queue_next(wait_queue, wait);
-        wakeup_wait(wait_queue, wait, wakeup_state, del);
+    bool intr_flag = local_intr_save();
+    struct wait* wait = wait_queue_first(wait_queue);
+    while (wait) {
+        // 删除会重置当前等待项的链表指针，先保存下一项。
+        struct wait* next_wait = wait_queue_next(wait_queue, wait);
+        // 被 kill 唤醒的进程可能还没移除等待项，保留原唤醒原因。
+        if (wait->proc->state == PROC_SLEEPING)
+            wakeup_wait(wait_queue, wait, wakeup_state, del);
+        else if (del)
+            del_wait_queue(wait_queue, wait);
+        wait = next_wait;
     }
+    local_intr_restore(intr_flag);
 }
 
 void add_curr_wait(struct list* wait_queue, struct wait* wait, u32 wait_state) {

@@ -6,6 +6,7 @@
 #include "dev.h"
 #include "assert.h"
 #include "ifat.h"
+#include "pipe.h"
 #include "sem.h"
 
 struct inode;
@@ -15,6 +16,7 @@ struct stat;
 #define INODE_OPS_MAGIC     0x8c4ba476ULL
 #define INODE_DEV           1
 #define INODE_IFAT          2
+#define INODE_PIPE          3
 #define MAX_INODE_COUNT     0x10000
 
 struct inode_ops {
@@ -49,6 +51,7 @@ struct inode {
     union {
         struct device dev;
         struct ifat_inode ifat;
+        struct pipe_inode pipe;
     } info;
 
     u32 type;                       // inode type
@@ -71,6 +74,11 @@ static inline struct device* inode2dev(struct inode* node) {
 static inline struct ifat_inode* inode2ifat(struct inode* node) {
     ASSERT(check_inode_type(node, INODE_IFAT));
     return &node->info.ifat;
+}
+
+static inline struct pipe_inode* inode2pipe(struct inode* node) {
+    ASSERT(check_inode_type(node, INODE_PIPE));
+    return &node->info.pipe;
 }
 
 struct inode* alloc_inode(u32 type);
