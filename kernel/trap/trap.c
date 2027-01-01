@@ -213,9 +213,8 @@ void init_idt() {
     CSRW(sscratch, 0);
     // Set the exception vector address
     CSRW(stvec, all_traps);
-    // Allow kernel to access user memory
-    // 实验临时做法，正常操作系统应当实现copy_to_user函数而不应该开启SSTATUS_SUM
-    CSRRS(sstatus, SSTATUS_SUM);
+    // 用户数据通过内核直接映射复制，禁止内核直接读写带 PTE_U 的映射。
+    CSRRC(sstatus, SSTATUS_SUM);
 
     intr_enable();
     putstr("init idt\n\n");

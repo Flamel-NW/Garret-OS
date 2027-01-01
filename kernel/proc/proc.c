@@ -464,8 +464,16 @@ struct pcb* get_proc(i32 pid) {
 // NOTE: only after do_wait function, all resources of the child processes are free
 i32 do_wait(i32 pid, i32* exit_code) {
     struct vm_manager* vmm = g_curr_proc->vmm;
-    if (exit_code && !check_vmm(vmm, (u64)exit_code, sizeof(i32), 1))
-        return -E_INVAL;
+    // 等待前拒绝无效地址，不持有 vmm 锁等待子进程退出。
+    if (exit_code) {
+        if (!vmm)
+            return -E_INVAL;
+        lock_vmm(vmm);
+        bool is_valid = check_vmm(vmm, (u64) exit_code, sizeof(*exit_code), true);
+        unlock_vmm(vmm);
+        if (!is_valid)
+            return -E_INVAL;
+    }
 
     struct pcb* proc;
 
@@ -504,8 +512,14 @@ i32 do_wait(i32 pid, i32* exit_code) {
     if (proc == g_idle_proc || proc == g_init_proc)
         PANIC("wait idle proc or init proc");
 
-    if (exit_code) 
-        *exit_code = proc->exit_code;
+    // 写回失败时保留僵尸子进程，父进程可以再次等待。
+    if (exit_code) {
+        lock_vmm(vmm);
+        bool copied = copy_to_user(vmm, exit_code, &proc->exit_code, sizeof(proc->exit_code));
+        unlock_vmm(vmm);
+        if (!copied)
+            return -E_INVAL;
+    }
 
     bool intr_flag = local_intr_save();
     {
@@ -597,13 +611,34 @@ static i32 read_bin(i32 fd, void* buf, u64 len, u64 offset) {
     return copied == len ? 0 : -E_INVAL_ELF;
 }
 
+// exec 替换旧地址空间或放弃未完成的新栈时，先切回内核页表。
+static void put_curr_vmm() {
+    struct vm_manager* vmm = g_curr_proc->vmm;
+    if (!vmm)
+        return;
+
+    g_curr_proc->p_gpt = g_bpt;
+    write_satp(va2pa((u64) g_bpt));
+    flush_tlb();
+    g_curr_proc->vmm = NULL;
+
+    vmm->use_count--;
+    if (!vmm->use_count) {
+        del_vmas(vmm);
+        free_gpt(vmm);
+        del_vmm(vmm);
+    }
+}
+
 // 加载期间独占 fd，只借用 kargv。两者均由 do_execve() 释放。
 static i32 load_bin(i32 fd, i32 argc, char* const kargv[]) {
     ASSERT(argc >= 0 && argc <= MAX_EXEC_ARG_COUNT && kargv[argc] == NULL);
 
     // 从 sp 向高地址依次存放 argc、argv（含末尾 NULL）、字符串和对齐填充。
     u64 arg_len[MAX_EXEC_ARG_COUNT];
-    u64 arg_size = sizeof(u64) + (argc + 1) * sizeof(char*);
+    u64 stack_args[MAX_EXEC_ARG_COUNT + 2] = { argc };
+    u64 stack_args_size = (argc + 2) * sizeof(u64);
+    u64 arg_size = stack_args_size;
     for (i32 i = 0; i < argc; i++) {
         arg_len[i] = strlen(kargv[i]) + 1;
         arg_size += arg_len[i];
@@ -616,20 +651,7 @@ static i32 load_bin(i32 fd, i32 argc, char* const kargv[]) {
         return -E_TOO_BIG;
     u64 sp = USER_STACK_END - arg_size;
 
-    struct vm_manager* old_vmm = g_curr_proc->vmm;
-    if (old_vmm) {
-        g_curr_proc->p_gpt = g_bpt;
-        write_satp(va2pa((u64) g_bpt));
-        flush_tlb();
-        g_curr_proc->vmm = NULL;
-
-        old_vmm->use_count--;
-        if (!old_vmm->use_count) {
-            del_vmas(old_vmm);
-            free_gpt(old_vmm);
-            del_vmm(old_vmm);
-        }
-    }
+    put_curr_vmm();
 
     struct stat stat;
     i32 ret = fstat_file(fd, &stat);
@@ -811,16 +833,24 @@ static i32 load_bin(i32 fd, i32 argc, char* const kargv[]) {
     write_satp(va2pa((u64) vmm->p_gpt));
     flush_tlb();
 
-    // 新页表已生效，栈页均已映射。argv 中只写入用户虚拟地址。
-    *(u64*) sp = argc;
-    char** argv = (char**) (sp + sizeof(u64));
-    char* dst = (char*) (argv + argc + 1);
+    // 先复制字符串，再一次写入 argc、各字符串的用户地址和末尾 NULL。
+    u64 dst = sp + stack_args_size;
+    lock_vmm(vmm);
     for (i32 i = 0; i < argc; i++) {
-        argv[i] = dst;
-        memcpy(dst, kargv[i], arg_len[i]);
+        stack_args[i + 1] = dst;
+        if (!copy_to_user(vmm, (void*) dst, kargv[i], arg_len[i])) {
+            ret = -E_INVAL;
+            break;
+        }
         dst += arg_len[i];
     }
-    argv[argc] = NULL;
+    if (!ret && !copy_to_user(vmm, (void*) sp, stack_args, stack_args_size))
+        ret = -E_INVAL;
+    unlock_vmm(vmm);
+    if (ret) {
+        put_curr_vmm();
+        return ret;
+    }
 
     // setup trapframe for user environment
     struct trapframe* tf = g_curr_proc->tf;
@@ -835,20 +865,15 @@ static i32 load_bin(i32 fd, i32 argc, char* const kargv[]) {
     return 0;
 }
 
-// 调用者持有 vmm 锁。栈的 VMA 包含尚未映射的页，读取参数不能触发补页。
-static bool check_exec_read(struct vm_manager* vmm, const void* src, u64 len) {
-    u64 addr = (u64) src;
-    if (!check_vmm(vmm, addr, len, false))
-        return false;
-    if (!vmm)
-        return true;
+// 调用者持有 vmm 锁。只有 kernel_execve() 从没有用户地址空间的内核线程传入内核指针。
+static bool copy_exec_data(struct vm_manager* vmm, void* dst, const void* src, u64 len) {
+    if (vmm)
+        return copy_from_user(vmm, dst, src, len, false);
 
-    u32 flags = PTE_V | PTE_U | PTE_R;
-    for (u64 va = rounddown(addr, PAGE_SIZE); va < addr + len; va += PAGE_SIZE) {
-        pte_t* p_pte = get_pte(vmm->p_gpt, va, false);
-        if (!p_pte || (*p_pte & flags) != flags)
-            return false;
-    }
+    u64 addr = (u64) src;
+    if (!kernel_access(addr, addr + len))
+        return false;
+    memcpy(dst, src, len);
     return true;
 }
 
@@ -858,15 +883,15 @@ static i32 copy_exec_arg(struct vm_manager* vmm, char* dst, const char* src) {
         u64 len = PAGE_SIZE - get_offset((u64) src);
         if (len > remaining)
             len = remaining;
-        if (!check_exec_read(vmm, src, len))
+        if (!copy_exec_data(vmm, dst, src, len))
             return -E_INVAL;
 
         for (u64 i = 0; i < len; i++) {
-            char c = *src++;
-            *dst++ = c;
-            if (c == '\0')
+            if (dst[i] == '\0')
                 return 0;
         }
+        src += len;
+        dst += len;
         remaining -= len;
     }
     return -E_TOO_BIG;
@@ -876,9 +901,8 @@ static i32 copy_exec_arg(struct vm_manager* vmm, char* dst, const char* src) {
 static i32 copy_exec_args(struct vm_manager* vmm, i32 argc, const char* const argv[], char* kargv[]) {
     const char* args[MAX_EXEC_ARG_COUNT + 1];
     u64 size = (argc + 1) * sizeof(*argv);
-    if (!check_exec_read(vmm, argv, size))
+    if (!copy_exec_data(vmm, args, argv, size))
         return -E_INVAL;
-    memcpy(args, argv, size);
     if (args[argc])
         return -E_INVAL;
 
@@ -916,8 +940,7 @@ i32 do_execve(const char* name, u64 len, i64 argc, const char* const argv[]) {
     struct vm_manager* vmm = g_curr_proc->vmm;
     i32 ret = -E_INVAL;
     lock_vmm(vmm);
-    if (check_exec_read(vmm, name, len)) {
-        memcpy(path, name, len);
+    if (copy_exec_data(vmm, path, name, len)) {
         path[len] = '\0';
         if (strlen(path) == len)
             ret = argc ? copy_exec_args(vmm, argc, argv, kargv) : 0;

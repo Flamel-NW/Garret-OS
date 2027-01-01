@@ -16,19 +16,20 @@
 static i32 copy_path(struct vm_manager* vmm, char* dst, const char* src) {
     u64 remaining = MAX_FILE_PATH_LEN + 1;
 
+    // 每次只复制到当前页末，路径已经结束时不要求下一页可读。
     while (remaining) {
         u64 len = PAGE_SIZE - get_offset((u64) src);
         if (len > remaining)
             len = remaining;
-        if (!check_vmm(vmm, (u64) src, len, false))
+        if (!copy_from_user(vmm, dst, src, len, false))
             return -E_INVAL;
 
         for (u64 i = 0; i < len; i++) {
-            char c = *src++;
-            *dst++ = c;
-            if (c == '\0')
+            if (dst[i] == '\0')
                 return 0;
         }
+        src += len;
+        dst += len;
         remaining -= len;
     }
     return -E_INVAL;
@@ -196,15 +197,28 @@ i32 do_getcwd(char* user_buf, u64 len) {
     if (!vmm || !user_buf || !len)
         return -E_INVAL;
 
-    i32 ret = -E_INVAL;
     lock_vmm(vmm);
-    if (check_vmm(vmm, (u64) user_buf, len, true)) {
-        struct iobuf iob;
-        init_iobuf(&iob, user_buf, len, 0);
-        ret = get_curr_dir_path(&iob);
-    }
+    bool is_valid = check_vmm(vmm, (u64) user_buf, len, true);
     unlock_vmm(vmm);
+    if (!is_valid)
+        return -E_INVAL;
 
+    struct page* page = alloc_page();
+    if (!page)
+        return -E_NO_MEM;
+
+    // VFS 在内核页中拼接路径，成功后只写回实际路径和末尾的 '\0'。
+    char* path = (char*) page2va(page);
+    struct iobuf iob;
+    init_iobuf(&iob, path, len < PAGE_SIZE ? len : PAGE_SIZE, 0);
+    i32 ret = get_curr_dir_path(&iob);
+    if (!ret) {
+        lock_vmm(vmm);
+        if (!copy_to_user(vmm, user_buf, path, iobuf_used(&iob)))
+            ret = -E_INVAL;
+        unlock_vmm(vmm);
+    }
+    free_page(page);
     return ret;
 }
 

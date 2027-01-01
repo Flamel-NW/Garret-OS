@@ -407,18 +407,62 @@ bool check_vmm(struct vm_manager* vmm, u64 addr, u64 len, bool write) {
     }
 }
 
+// 调用者持有 vmm 锁。返回的页仅供锁内复制使用，不增加引用计数。
+static struct page* get_user_page(struct vm_manager* vmm, u64 addr, bool write) {
+    if (!vmm || !vmm->p_gpt || !check_vmm(vmm, addr, 1, write))
+        return NULL;
+
+    // 只为缺失的映射补页，不能通过补页放宽已有映射的权限。
+    pte_t* p_pte = get_pte(vmm->p_gpt, addr, false);
+    if (!p_pte || !(*p_pte & PTE_V)) {
+        if (handle_page_fault(vmm, write ? SCAUSE_SPF : SCAUSE_LPF, addr))
+            return NULL;
+        p_pte = get_pte(vmm->p_gpt, addr, false);
+    }
+
+    // Sv39 的可写页也必须可读。
+    u32 flags = PTE_V | PTE_U | PTE_R;
+    if (write)
+        flags |= PTE_W;
+    if (!p_pte || (*p_pte & flags) != flags)
+        return NULL;
+
+    // 只有物理页分配器管理的页才能通过 page2va() 访问。
+    ppn_t ppn = pte2ppn(*p_pte);
+    ppn_t first_ppn = g_num_qemu_pages + g_num_kernel_pages;
+    if (ppn < first_ppn || ppn >= first_ppn + g_num_free_pages)
+        return NULL;
+    return pte2page(*p_pte);
+}
+
+// 两个方向都先检查整个用户区间。逐页复制中途失败时，已复制的部分不回滚。
 bool copy_from_user(struct vm_manager* vmm, void* dst, const void* src, u64 len, bool writable) {
     if (!len)
         return true;
     if (!vmm || !g_curr_proc || vmm != g_curr_proc->vmm || !dst)
         return false;
 
-    if (!check_vmm(vmm, (u64) src, len, false))
+    u64 addr = (u64) src;
+    if (!check_vmm(vmm, addr, len, false))
         return false;
-    if (writable && !check_vmm(vmm, (u64) src, len, true))
+    if (writable && !check_vmm(vmm, addr, len, true))
         return false;
 
-    memcpy(dst, src, len);
+    u8* buf = dst;
+    while (len) {
+        struct page* page = get_user_page(vmm, addr, writable);
+        if (!page)
+            return false;
+
+        u64 offset = get_offset(addr);
+        u64 size = PAGE_SIZE - offset;
+        if (size > len)
+            size = len;
+        memcpy(buf, (const void*) (page2va(page) + offset), size);
+        buf += size;
+        addr += size;
+        len -= size;
+    }
     return true;
 }
 
@@ -428,9 +472,24 @@ bool copy_to_user(struct vm_manager* vmm, void* dst, const void* src, u64 len) {
     if (!vmm || !g_curr_proc || vmm != g_curr_proc->vmm || !src)
         return false;
 
-    if (!check_vmm(vmm, (u64) dst, len, true))
+    u64 addr = (u64) dst;
+    if (!check_vmm(vmm, addr, len, true))
         return false;
 
-    memcpy(dst, src, len);
+    const u8* buf = src;
+    while (len) {
+        struct page* page = get_user_page(vmm, addr, true);
+        if (!page)
+            return false;
+
+        u64 offset = get_offset(addr);
+        u64 size = PAGE_SIZE - offset;
+        if (size > len)
+            size = len;
+        memcpy((void*) (page2va(page) + offset), buf, size);
+        buf += size;
+        addr += size;
+        len -= size;
+    }
     return true;
 }
