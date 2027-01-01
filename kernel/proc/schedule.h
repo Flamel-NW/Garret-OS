@@ -23,6 +23,7 @@ struct run_queue {
     u32 num_proc;
     i32 max_time_slice;
     struct skew_heap* run_pool;
+    u64 min_stride;                     // 最近一次选中进程时的最小 stride
 };
 
 // The introduction of scheduling classes is borrowed from linux, and makes the

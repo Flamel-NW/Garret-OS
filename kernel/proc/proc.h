@@ -120,7 +120,7 @@ struct pcb {
     struct list run_link;               // the entry for occupying the CPU
     i32 time_slice;                     // time slice for occupying the CPU
     struct skew_heap run_pool;          // the entry in the run pool
-    u32 stride;                         // the current stride of the process
+    u64 stride;                         // the current stride of the process
     u32 priority;                       // the priority of process, set by set_priority
 
     struct file_manager* fm;            // current working directory and file descriptor table

@@ -7,8 +7,7 @@ static i32 stride_comp_fn(void* left, void* right) {
     struct pcb* left_proc = LIST2PCB(run_pool, left);
     struct pcb* right_proc = LIST2PCB(run_pool, right);
 
-    i32 ret = left_proc->stride - right_proc->stride;
-    return (ret > 0) - (ret < 0);
+    return (left_proc->stride > right_proc->stride) - (left_proc->stride < right_proc->stride);
 }
 
 // stride_init initializes the run queue with correct assignment for member variables, including:
@@ -18,6 +17,7 @@ static i32 stride_comp_fn(void* left, void* right) {
 static void stride_init(struct run_queue* run_queue) {
     run_queue->run_pool = NULL;
     run_queue->num_proc = 0;
+    run_queue->min_stride = 0;
 }
 
 // stride_enqueue inserts the process into the run queue. The procedure should verify/initialize the
@@ -27,6 +27,9 @@ static void stride_init(struct run_queue* run_queue) {
 // proc->time_slice denotes the time slices allocation for the process, which should set to
 // run_queue->max_time_slice
 static void stride_enqueue(struct run_queue* run_queue, struct pcb* proc) {
+    // 新进程和睡眠后唤醒的进程不补领此前的时间片。
+    if (proc->stride < run_queue->min_stride)
+        proc->stride = run_queue->min_stride;
     run_queue->run_pool = add_skew_heap(run_queue->run_pool, &(proc->run_pool), stride_comp_fn);
     if (!proc->time_slice || proc->time_slice > run_queue->max_time_slice)
         proc->time_slice = run_queue->max_time_slice;
@@ -52,6 +55,15 @@ static struct pcb* stride_pick_next(struct run_queue* run_queue) {
     if (!run_queue->run_pool)
         return NULL;
     struct pcb* proc = LIST2PCB(run_pool, run_queue->run_pool);
+    if (proc->stride > UINT64_MAX - BIG_STRIDE) {
+        // 调度时已关中断。所有在队进程减去同一基准，堆序不变。
+        u64 base = proc->stride;
+        for (struct list* list = g_proc_list.next; list != &g_proc_list; list = list->next) {
+            struct pcb* other = LIST2PCB(list_link, list);
+            other->stride = other->stride > base ? other->stride - base : 0;
+        }
+    }
+    run_queue->min_stride = proc->stride;
     proc->stride += BIG_STRIDE / proc->priority;
     return proc;
 }
