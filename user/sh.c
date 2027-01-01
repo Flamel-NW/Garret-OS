@@ -256,8 +256,9 @@ static i32 runcmd(const struct command* command, i32 read_fd, i32 write_fd) {
             putstr("sh: cannot save stdout\n");
             return saved_stdout;
         }
+        // 只在重定向时截断一次。fork 复制偏移，后续各进程必须在写锁内定位到文件尾。
         i32 ret = command->output
-            ? reopen(FD_STDOUT, command->output, O_WRONLY | O_CREATE | O_TRUNC)
+            ? reopen(FD_STDOUT, command->output, O_WRONLY | O_CREATE | O_TRUNC | O_APPEND)
             : move_fd(write_fd, FD_STDOUT);
         if (ret) {
             move_fd(saved_stdout, FD_STDOUT);
