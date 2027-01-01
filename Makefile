@@ -7,6 +7,7 @@ CFLAGS += -ffunction-sections -fdata-sections # 将每个函数或符号创建�
 CFLAGS += -mcmodel=medany # https://blog.csdn.net/zoomdy/article/details/100699108
 CFLAGS += -march=rv64imac_zicsr -mabi=lp64 # 指定RISC-V架构和ABI
 CFLAGS += -fno-pic -fno-pie # 禁用位置无关代码 禁用位置无关可执行文件
+CFLAGS += -MMD -MP
 CFLAGS += $(DEFS)
 
 LD := riscv64-unknown-elf-ld
@@ -73,10 +74,11 @@ build-%:
 	$(V)sed -i -E "s#target modules add user/[^\" ]+\\.out#target modules add user/$(BOOT).out#g" .vscode/launch.json
 	$(V)sed -i -E "s#target modules load --file user/[^\" ]+\\.out --slide 0x0#target modules load --file user/$(BOOT).out --slide 0x0#g" .vscode/launch.json
 
-$(TARGET) : $(OBJS) $(IFAT_IMAGE)
+$(TARGET) : $(OBJS) $(IFAT_IMAGE) kernel.ld
 	$(LD) $(LD_FLAGS) $(LD_SCRIPT) -o $@ $(OBJS) \
 		--format=binary $(IFAT_IMAGE) --format=default
 
+$(OBJS): Makefile
 kernel/proc/proc.o : $(USER_CONFIG)
 kernel/proc/proc.o : CFLAGS += -DTEST='"$(BOOT)"'
 
@@ -91,7 +93,7 @@ $(USER_CONFIG):
 
 # 先编译与内核共用的 lib/*.o，再由同一个子 make 处理所有用户程序。
 user-programs: $(filter lib/%.o,$(OBJS))
-	$(V)$(MAKE) -s -C user $(notdir $(UBINS))
+	$(V)$(MAKE) -s -C user SHARED_READY=1 $(notdir $(UBINS))
 
 # 空配方让 make 在子 make 返回后重新检查各 ELF 的时间戳。
 $(UBINS): user-programs ;
@@ -109,13 +111,15 @@ debug : $(TARGET)
 
 clean :
 	$(V)$(MAKE) -C user clean
-	rm -f $(OBJS) $(TARGET) $(IFAT_IMAGE) $(USER_CONFIG)
+	rm -f $(OBJS) $(OBJS:.o=.d) $(TARGET) $(IFAT_IMAGE) $(USER_CONFIG)
 
 %.o : %.c
 	$(CC) $(CFLAGS) $(INCLUDE) -o $@ -c $<
 
 %.o : %.S
 	$(CC) $(CFLAGS) $(INCLUDE) -o $@ -c $<
+
+-include $(OBJS:.o=.d)
 
 
 # IMG_TARGET := garret.img

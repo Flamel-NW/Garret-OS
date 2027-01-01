@@ -7,6 +7,7 @@ CFLAGS += -ffunction-sections -fdata-sections # 将每个函数或符号创建�
 CFLAGS += -mcmodel=medany # https://blog.csdn.net/zoomdy/article/details/100699108
 CFLAGS += -march=rv64imac_zicsr -mabi=lp64 # 指定RISC-V架构和ABI
 CFLAGS += -fno-pic -fno-pie # 禁用位置无关代码 禁用位置无关可执行文件
+CFLAGS += -MMD -MP
 
 LD := riscv64-unknown-elf-ld
 
@@ -20,20 +21,35 @@ LCSRCS := $(wildcard lib/*.c ../lib/*.c)
 LSSRCS := $(wildcard lib/*.S ../lib/*.S)
 
 LOBJS := $(LCSRCS:.c=.o) $(LSSRCS:.S=.o)
+SHARED_OBJS := $(filter ../lib/%,$(LOBJS))
+OBJS := $(patsubst %.c,%.o,$(wildcard *.c)) $(filter-out $(SHARED_OBJS),$(LOBJS))
 
 INCLUDE := -I lib \
 		   -I ../lib 
 
 .PHONY: clean
 
-%.out : %.o $(LOBJS)
-	$(LD) $(LD_FLAGS) $(LD_SCRIPT) -o $@ $^
+%.out : %.o $(LOBJS) user.ld
+	$(LD) $(LD_FLAGS) $(LD_SCRIPT) -o $@ $(filter %.o,$^)
+
+$(OBJS): Makefile
+
+# 共享对象的 .d 路径相对仓库根目录，单独构建用户程序时也由根 Makefile 维护。
+ifndef SHARED_READY
+.PHONY: shared-lib
+shared-lib:
+	$(MAKE) -s -C .. $(patsubst ../%,%,$(SHARED_OBJS))
+
+$(SHARED_OBJS): shared-lib ;
+endif
 
 clean :
-	rm -f *.out *.o $(LOBJS)
+	rm -f *.out *.o *.d lib/*.o lib/*.d
 
 %.o : %.c
 	$(CC) $(CFLAGS) $(INCLUDE) -o $@ -c $<
 
 %.o : %.S
 	$(CC) $(CFLAGS) $(INCLUDE) -o $@ -c $<
+
+-include $(OBJS:.o=.d)

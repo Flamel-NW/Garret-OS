@@ -4,6 +4,7 @@ study/
 
 # Build artifacts
 *.o
+*.d
 /user/*.out
 /Garret-OS
 /ifat.img
