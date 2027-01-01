@@ -2,8 +2,6 @@
 
 #include "proc.h"
 
-#define BIG_STRIDE (1 << 30)
-
 // The compare function for two skew_heap's and the corresponding processes
 static i32 stride_comp_fn(void* left, void* right) {
     struct pcb* left_proc = LIST2PCB(run_pool, left);

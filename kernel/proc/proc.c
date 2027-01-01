@@ -3,6 +3,7 @@
 #include "pmm.h"
 #include "string.h"
 #include "schedule.h"
+#include "stride_scheduler.h"
 #include "trap.h"
 #include "riscv.h"
 #include "stdlib.h"
@@ -1081,8 +1082,13 @@ void run_idle() {
 
 // set the process's priority (bigger value will get more CPU time)
 void set_priority(u32 priority) {
+    // 保证 BIG_STRIDE / priority 至少为 1，每次被选中后都能推进 stride。
+    if (!priority)
+        priority = 1;
+    if (priority > BIG_STRIDE)
+        priority = BIG_STRIDE;
     putstr("set priority to "); put_u64(priority, 10); putch('\n');
-    g_curr_proc->priority = priority ? priority : 1;
+    g_curr_proc->priority = priority;
 }
 
 // do_sleep - set current process state to sleep and add timer with "time"
