@@ -2,7 +2,7 @@
 
 iFAT（Inode-based File Allocation Table）是 Garret-OS 用于加载用户程序和存放普通文件的文件系统。内核启动时将 iFAT 镜像挂载到 `disk:`，通过 VFS 按路径打开 ELF。用户程序随后在同一卷上创建、读写、截断和删除文件。
 
-**目录项保存名称和 inode 编号，inode 记录文件属性和首块号，FAT 记录后续块号。** 普通文件和目录各自拥有独立的块链，共用一套分配、读写和截断逻辑。inode 的类型字段和 FAT 表项分别标识空闲 inode 与空闲块，卷内无需额外的分配位图。
+**目录项保存名称和 inode 编号，inode 记录文件属性和首块号，FAT 记录后续块号。** 同一 inode 可以有多个硬链接，共享一条块链。软链接有独立的 inode 和数据块，保存目标路径。inode 的类型字段和 FAT 表项分别标识空闲 inode 与空闲块，卷内无需额外的分配位图。
 
 v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除根目录外有 254 个可分配的 inode。在同一次启动中，卸载并重新挂载同一卷后仍可读回已同步的数据。重新启动 QEMU 会重新载入内核中的初始镜像。
 
@@ -17,6 +17,8 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 以 `make build-hello` 为例，构建目标选择 [hello](user/hello.c)，镜像中的路径为 `disk:/hello`。启动时 `user_main` 把相对路径 `hello` 交给 `kernel_execve`。加载器与用户程序共用 [文件层](kernel/fs/file.c) 的打开、定位、读取和关闭接口。
 
+`make build-sh` 将全部用户程序打包并启动 [Shell](user/sh.c)。`make build-all TEST=ls` 打包同一组程序，启动后由 [ls](user/ls.c) 列出根目录。命令和管道示例见 [README](README.md#shell-使用)。
+
 ## 2. 磁盘格式
 
 [内核结构定义](kernel/fs/ifat.h) 与 [镜像生成工具](tools/mkifat.py) 使用相同的磁盘布局。块号从 0 开始，块大小固定为 4096 字节，多字节整数均为小端无符号数。每块可容纳 1024 个 FAT 表项。设卷共 N 块，FAT 占 F = ⌈N / 1024⌉ 块，数据区首块 D = 2 + F。
@@ -26,7 +28,7 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 | 超级块 | 0 | 前 16 字节依次为 ASCII 标识 `iFAT`、版本 1、块大小、总块数，各占 4 字节，其余字节为 0 |
 | inode 表 | 1 | 256 项，每项 16 字节。0 号保留，1 号为根目录，2～255 号可分配 |
 | FAT | 2 至 D−1 | 每项 4 字节，直接用磁盘块号作下标 |
-| 数据区 | D 至 N−1 | 普通文件和目录的块链。`mkifat.py` 从 D 开始分配根目录 |
+| 数据区 | D 至 N−1 | 普通文件、目录和软链接的块链。`mkifat.py` 从 D 开始分配根目录 |
 
 默认卷有 4096 块，FAT 位于块 2～5，inode 表和 FAT 共占 20 KiB。只含 `.` 和 `..` 的根目录占用块 6，剩余 4089 个空闲块。本次仅装入 `hello` 的镜像中，ELF 占 6 块，剩余 4083 块。
 
@@ -34,12 +36,14 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 | 字节偏移 | 类型 | 字段 | 约束 |
 | ---: | --- | --- | --- |
-| 0 | u64 | `size` | 文件或目录的字节长度 |
+| 0 | u64 | `size` | 普通文件、目录或软链接目标的字节长度 |
 | 8 | u32 | `first_block` | 空文件为 0，非空文件指向数据区 |
-| 12 | u16 | `type` | 0 表示空闲，已分配项使用 [S_IFREG 或 S_IFDIR](lib/stat.h) |
+| 12 | u16 | `type` | 0 表示空闲，已分配项使用 [S_IFREG、S_IFDIR 或 S_IFLNK](lib/stat.h) |
 | 14 | u16 | `nlinks` | 指向该 inode 的目录项数，包含目录中的 `.` 和 `..` 所贡献的链接 |
 
 分配时从 2 号开始查找空闲槽位，回收时将整项清零。每个文件的链长等于 ⌈size / 4096⌉。`fstat` 返回的 `st_blocks` 以 4096 字节的文件系统块为单位。空文件占一个 inode，不占数据块。
+
+软链接沿用 v1 的 16 字节 inode 布局。目标长度为 1～4095 字节，恰好占用一个数据块，`size` 只计路径字节。挂载时检查链长和目标内容，拒绝长度越界或目标中含零字节的镜像。挂载不解析路径，允许目标暂时不存在，也允许存在循环链接。
 
 ### 2.2 FAT 与块定位
 
@@ -115,9 +119,23 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 [dup_fd_entry](kernel/fs/file.c) 复制读写权限、追加标志和当前偏移。新旧描述符引用同一 inode，此后分别维护偏移。普通 `fork` 通过 [dup_fm](kernel/fs/fs.c) 复制文件表。[copy_fm](kernel/proc/proc.c) 收到 `CLONE_FS` 时则共享整个文件表和工作目录。
 
-[SYS_UNLINK](lib/unistd.h) 经 `do_unlink`、`unlink_vfs_file` 到达 [ifat_unlink](kernel/fs/ifat_inode.c)。删除普通文件时，用末项填补被删位置，再截短目录并减少目标的链接数。删除末项时直接截短。覆盖或截断失败时尝试恢复原记录，恢复也失败时发出警告并返回 `-E_UNSPECIFIED`。
+[SYS_UNLINK](lib/unistd.h) 经 `do_unlink`、`unlink_vfs_file` 到达 [ifat_unlink](kernel/fs/ifat_inode.c)。删除普通文件或软链接的名称时，用末项填补被删位置，再截短目录并减少对应 inode 的链接数。删除末项时直接截短。删除软链接不影响它指向的文件。覆盖或截断失败时尝试恢复原记录，恢复也失败时发出警告并返回 `-E_UNSPECIFIED`。
 
 目录项删除后，旧描述符仍可访问原文件，同名新文件可使用另一个 inode。最后一个内存引用释放时，`ifat_reclaim` 从活动表中移除 inode。此时若 `nlinks` 也为 0，才释放数据块链并清空磁盘 inode 槽位。
+
+### 4.5 硬链接与软链接
+
+| 命令 | [用户接口](user/lib/syscall.h) | 目录项与数据 |
+| --- | --- | --- |
+| [ln hello alias](user/ln.c) | `sys_link` | 为 `hello` 的 inode 增加一个名称 `alias`。两者共享文件内容、长度和链接数 |
+| [ln -s alias hi](user/ln.c) | `sys_symlink` | 创建独立的软链接 `hi`，保存路径 `alias`。目标的链接数不变 |
+| [readlink hi](user/readlink.c) | `sys_readlink` | 读取目标文本 `alias`。缓冲区不足时只复制能容纳的前缀，返回实际字节数，不追加 `\0` |
+
+**硬链接**　[link_vfs_file](kernel/fs/vfs_file.c) 要求源 inode 与新名称的父目录属于同一个文件系统，跨卷返回 `-E_XDEV`。若源路径末级是软链接，硬链接指向软链接本身。[ifat_link](kernel/fs/ifat_inode.c) 在卷锁内检查源仍有名称，拒绝目录、重名和链接数溢出，分别返回 `-E_IS_DIR`、`-E_EXISTS` 和 `-E_MAX_LINKS`。目录项追加成功后才递增 `nlinks`。新增名称可能使目录扩展，但无需复制源文件或分配新 inode。
+
+**软链接**　[ifat_symlink](kernel/fs/ifat_inode.c) 先分配 inode，写完目标路径后再追加目录项。任何一步失败都会回收本次新分配的块和 inode。[路径解析器](kernel/fs/vfs_lookup.c) 将目标和剩余路径拼接。相对目标从链接所在目录继续查找，带根目录或设备前缀的目标按对应起点解析。一次路径查找最多展开 10 个软链接，超过时返回 `-E_LOOP`。拼接结果超过 4095 字节时返回 `-E_TOO_BIG`。
+
+通常 `open` 和 `exec` 跟随软链接。`O_CREATE` 可以通过悬空链接创建目标文件，配合 `O_EXCL` 时遇到已有链接返回 `-E_EXISTS`。`O_RDONLY | O_NOFOLLOW` 可打开末级软链接本身，读取其内容和属性。中间分量仍会展开，末尾的 `/` 要求解析到目录。[ls -l](user/ls.c) 利用该规则显示 `hi -> alias`，也能列出悬空或循环链接。
 
 ## 5. 同步、卸载与实现边界
 
@@ -126,12 +144,12 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 用户进程全部退出后，[init_main](kernel/proc/proc.c) 解除启动根引用并释放文件管理器。[VFS](kernel/fs/vfs_dev.c) 先同步再卸载。同步失败时保留挂载并返回设备错误。仍有活动 inode 或无法取得卷锁时，卸载返回 `-E_BUSY`。只有成功卸载才释放卷资源并清除挂载记录。
 
 - **持久性**　`fsync` 写入运行中的 Ramdisk，宿主机上的 `ifat.img` 保持原样。v1 没有日志、掉电恢复或自动修复机制。
-- **容量与访问成本**　普通文件和子目录共用 254 个可分配槽位，可能先于数据块耗尽。目录查找按记录顺序逐项比较名称，随机定位的开销取决于沿链经过的块数。越过文件尾写入会实际分配中间块。
-- **接口范围**　内核能够遍历已有子目录和还原路径。镜像工具仅向根目录导入普通文件。[用户接口](user/lib/syscall.h) 尚未提供 `mkdir`、`rmdir`、`chdir`、`ftruncate`、`rename` 或创建硬链接的系统调用。
+- **容量与访问成本**　普通文件、子目录和软链接共用 254 个可分配槽位，可能先于数据块耗尽。目录查找按记录顺序逐项比较名称，随机定位的开销取决于沿链经过的块数。越过文件尾写入会实际分配中间块。
+- **接口范围**　镜像工具仅向根目录导入普通文件。运行时可遍历已有子目录、还原路径、创建硬链接和软链接。[用户接口](user/lib/syscall.h) 尚未提供 `mkdir`、`rmdir`、`chdir`、`ftruncate` 和 `rename`。标准输入输出设备与 [匿名管道](kernel/fs/pipe.c) 通过 VFS 访问，不占 iFAT 的 inode 槽位。
 
 ## 6. 回归验证
 
-本轮验证以 `4a901a0` 为基线，包含后续的追加写入、跨页互斥和目录写入错误码修正。测试环境为 RV64、GCC 14.2、QEMU 10.2.1 和 GDB 17.1。构建与运行均在独立副本中完成。
+第 6.1、6.2 节记录以 `4a901a0` 为基线的初版验证，包含后续的追加写入、跨页互斥和目录写入错误码修正。测试环境为 RV64、GCC 14.2、QEMU 10.2.1 和 GDB 17.1。构建与运行均在独立副本中完成。
 
 ### 6.1 仓库内的用户程序
 
@@ -160,7 +178,13 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 | 设备与重挂载 | 注入设备读写故障，检查创建、读写、截断和同步失败路径。持有活动 inode 时卸载返回 `-E_BUSY`。同步失败后仍可继续写入，重试卸载并重新挂载后读回 `ABCDEF`。另核对非零长度截断后保留的前缀和补零区 |
 | 镜像与内存 | 逐字节核对 23 个构建镜像内的 ELF，检查 FAT 跨块边界、容量和非法输入。连续两轮执行 `test_swap`、`test_vmm`，每轮结束均恢复至 16384 个空闲物理页 |
 
-另有 9 个扩展程序正常结束。[faultread](user/faultread.c)、[faultreadkernel](user/faultreadkernel.c) 和 [testbss](user/testbss.c) 主动访问非法地址，触发 [内核缺页异常处理](kernel/trap/trap.c) 中的 panic。对照基线复跑，故障地址、异常类型和 panic 位置一致。这三个程序未完成正常卸载和退出检查。
+初版验证中另有 9 个扩展程序正常结束。当时 `faultread`、`faultreadkernel` 和 `testbss` 的非法访存会触发内核 panic。后续已修复，当前结果见下节。
+
+### 6.3 链接与 Shell 回归
+
+- [linktest](user/linktest.c) 检查共享内容、链接数变化、删除后仍可访问的打开文件以及目录和重名错误。[symlinktest](user/symlinktest.c) 检查目标读取、悬空与循环链接、多级解析和并发创建删除。两者独立启动和在同一 Shell 内执行都通过。
+- 在临时镜像中用 GDB 注入写入失败，检查硬链接和软链接跨块目录项的回滚。重新挂载后，原有名称仍可使用，失败的名称不可见，inode 表、FAT 和空闲内存均通过核对。
+- [faultread](user/faultread.c)、[faultreadkernel](user/faultreadkernel.c) 和 [testbss](user/testbss.c) 分别在 `0x0`、`0xFAC00000` 和 `0x602008` 触发用户态访存异常。[异常处理器](kernel/trap/trap.c) 终止故障进程。同一个 Shell 随后成功运行 `hello`，退出后通过卸载和内存回收检查。
 
 ## 7. 设计来源与取舍
 

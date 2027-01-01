@@ -1,14 +1,76 @@
 # Garret-OS
 
-## 2025.12.29
+Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考了 [RISC-V uCore](https://github.com/Liurunda/riscv64-ucore/tree/lab8/lab8) 和 [xv6](https://github.com/mit-pdos/xv6-riscv)。内核使用 Sv39 分页，支持用户进程、Stride 调度、匿名管道和 [iFAT 文件系统](iFAT.md)。从 Shell 可以运行 ELF 程序、重定向输入输出、组合多级管道和管理文件链接。
+
+## 构建与运行
+
+在仓库根目录执行 `make build-sh`，构建成功后执行 `make qemu`。内核先运行内存自测和两组哲学家同步测试。看到 `$ ` 提示符后输入 `hello`，预期打印进程号和 `hello pass.`。
+
+本项目在 Ubuntu 26.04 上验证。构建需要 GNU Make、Python 3 和 RISC-V 裸机交叉工具链，运行使用 `qemu-system-riscv64`。可用 `sudo apt install make python3 gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf qemu-system-riscv gdb-multiarch` 安装构建、运行和调试工具。
+
+| 构建命令 | 镜像内容 | 启动程序 |
+| --- | --- | --- |
+| `make build-sh` | [user/](user/) 下的全部用户程序 | 交互式 Shell |
+| `make build-hello` | 仅 `hello` | `hello`，可将目标名换成 `forktest` 等其他程序 |
+| `make build-all TEST=ls` | 全部用户程序 | `ls`，省略 `TEST` 时默认运行 `hello` |
+
+[内核 Makefile](Makefile) 和 [用户态 Makefile](user/Makefile) 使用 C11、`rv64imac_zicsr` 和 `lp64`。`build-*` 会先清理产物，再生成 `ifat.img` 和内核 ELF `Garret-OS`，同时更新 [.vscode/launch.json](.vscode/launch.json) 中的用户程序符号路径。`make qemu` 和 `make debug` 沿用上次构建的启动程序和打包模式。
+
+- **退出**　在交互式提示符下按 `Ctrl+C` 结束 Shell。正常回收后会看到 `all file systems unmounted.`、`init check memory pass.` 和 `Bye Bye!`。按 `Ctrl+A` 后再按 `x` 退出 QEMU。
+- **调试**　在一个终端执行 `make debug`，另一个终端执行 `gdb-multiarch Garret-OS`，在 GDB 中依次执行 `target remote :1234` 和 `continue`。使用 VS Code 和 CodeLLDB 时，可参考 [launch.json](.vscode/launch.json) 和 [tasks.json](.vscode/tasks.json)。
+- **文件保存**　`disk:` 是内存盘。重启 QEMU 会重新加载内核中打包的初始镜像，运行时创建的文件和链接不会写回宿主机。
+
+## Shell 使用
+
+以下示例可在全新启动的 `build-sh` 镜像中按顺序执行。命令名就是可执行文件的路径，例如 `hello` 和 `disk:/hello` 在初始工作目录中指向同一程序。
+
+| 在 Shell 中输入 | 预期行为 |
+| --- | --- |
+| `ls -al` | 包含以点开头的名称，按目录项顺序显示类型、链接数、块数、字节数和名称 |
+| `ln hello alias` | 创建硬链接，`hello` 和 `alias` 指向同一个 inode |
+| `ln -s alias hi` | 创建保存目标路径 `alias` 的软链接 |
+| `readlink hi` | 打印 `alias` |
+| `ls -l hello alias hi` | 前两个名称的链接数都是 2，最后一行显示 `hi -> alias` |
+| `hi` | 经软链接和硬链接找到并运行 `hello` |
+| `ls hello > "my commands"` | 将一行 `hello` 写入文件，双引号保留文件名中的空格 |
+| `sh "my commands"` | 从命令文件逐行执行 |
+| `sh < "my commands"` | 从重定向的标准输入读取并执行同一条命令 |
+| `ls hello \| sh` | 将上游输出的程序名交给下游 Shell 执行 |
+| `ln -s "ls hello" step; readlink step \| sh \| sh` | 先创建软链接，再通过三级管道依次输出命令、列出 `hello` 并运行它 |
+
+[Shell](user/sh.c) 在双引号外用分号分隔顺序执行的命令，用竖线连接并发运行的进程。`<` 和 `>` 优先于管道连接，`>` 会创建或截断文件。输入行最多保留 4095 字节，每条命令最多有 32 个参数，含程序名。当前没有后台作业和内建 `cd`。
+
+[ls](user/ls.c) 默认列出当前目录并跳过以点开头的名称。`-a` 包含隐藏项，`-l` 显示详细信息，可合并为 `-al`。`--` 结束选项解析。`ls -l` 保留末级软链接，查看指向目录的链接内容时在路径末尾加 `/`。
+
+## 系统架构
+
+| 模块 | 入口和职责 |
+| --- | --- |
+| 启动 | [entry.S](kernel/init/entry.S) 启用 Sv39 并切换到内核虚拟地址。[init_kernel](kernel/init/init.c) 初始化物理内存、异常入口、换页、调度、进程、文件系统和时钟 |
+| 进程与调度 | [proc.c](kernel/proc/proc.c) 管理 `fork`、`exec`、`exit` 和 `wait`。[Stride 调度器](kernel/proc/stride_scheduler.c) 选择可运行进程。[等待队列](kernel/sync/wait.c)、信号量和管程协调阻塞与唤醒 |
+| 异常与系统调用 | [用户库](user/lib/syscall.c) 通过 `ecall` 进入 [trap.c](kernel/trap/trap.c)。[系统调用表](kernel/syscall/syscall.c) 用 `a0` 接收调用号并返回结果，`a1` 至 `a5` 传递参数。不可恢复的用户态访存异常终止故障进程，父进程可继续运行 |
+| 文件与设备 | [文件层](kernel/fs/file.c) 管理描述符，标准输入为 0，标准输出为 1。VFS 把磁盘路径交给 [iFAT](iFAT.md)，[匿名管道](kernel/fs/pipe.c) 通过两个端点共享 512 字节环形缓冲区，不占磁盘目录项 |
+
+[内核输出接口](kernel/lib/stdio.h) 和 [用户态输出接口](user/lib/stdio.h) 提供 `putstr`、`put_i64` 和 `put_u64`。内核直接使用控制台，用户程序通过文件描述符输出，因此可接入管道或重定向到文件。
+
+## 内存管理
+
+- **地址空间**　[内存布局](kernel/mm/memlayout.h) 规定页大小为 4 KiB。物理内存范围为 `[0x80000000, 0x88000000)`，内核从物理地址 `0x80200000` 启动。`VA_PA_OFFSET` 只用于 DRAM 直接映射。用户地址范围为 `[0x00200000, 0x80000000)`，顶部 1 MiB 为用户栈区，最低一页为保护页。
+- **内核分配**　[Best Fit](kernel/mm/best_fit_pmm.c) 管理连续物理页。[SLOB](kernel/mm/slob.c) 保留 `malloc(n)` 和 `free(ptr, n)` 接口，释放时传入原申请大小。最多 4064 字节的请求按 16 字节对齐，在页内首次适配。释放时合并相邻空闲块，整页空闲后归还物理页。更大的请求直接分配连续页。
+- **用户页**　[虚拟内存管理器](kernel/mm/vmm.c) 按读、写、取指检查 VMA 权限，为合法缺页分配清零的物理页。内核关闭全局 `SUM`，通过 `copy_from_user()` 和 `copy_to_user()` 逐页检查并复制用户数据。当前 [FIFO 换页](kernel/mm/fifo_swap.c) 用于内存自测，普通用户进程没有自动换出机制。
+- **进程复制**　普通 `fork` 通过 [copy_range](kernel/mm/pmm.c) 逐页复制有效映射。数据页分配失败时返回 `-E_NO_MEM`。创建页表失败时，`copy_range` 先归还未映射的新页。两条路径都由 [copy_vmm 和 do_fork](kernel/proc/proc.c) 回收已建立的子进程资源。
+
+## 项目记录
+
+### 2025.12.29
 
 重大改动！彻底修改uCore的原始内存布局
 
 原本的uCore无论是清华的x86版本还是Liurunda的riscv64版本，实际上都有很多32位遗留的代码逻辑
 
-我将其彻底的改进到64位，实现了真正的 64 位原生布局。（详见kernel/memlayout.h）
+我将其彻底的改进到64位，实现了真正的 64 位原生布局。（详见 [kernel/mm/memlayout.h](kernel/mm/memlayout.h)）
 
-## 2023.5.2
+### 2023.5.2
 
 基于uCore和xv6的risc-v64指令集的操作系统
 
@@ -39,40 +101,6 @@
         Volume II: Privileged Architecture
 
         Document Version 20211203
-
-## TODO
-
-- lab1中printfmt没有实现，就实现了个putstr（麻烦了点是麻烦了点但你就说能不能用吧）
-
-- lab4中kmalloc, kfree相关内容以及SLOB分配器没实现 搞了个简单版本的malloc和free
-
-
-## 构建教程
-
-三年后重新捡起这个教程发现无从下手，发现还是得到处找 这次记录一下
-
-1. 安装qemu, 安装交叉编译工具
-
-    `apt install -y gcc-riscv64-unknown-elf qemu-system-riscv gdb_multiarch`
-
-2. 编译
-
-    `make build-$(用户程序名)`
-
-3. 运行
-
-    `make qemu`
-
-
-4. 调试
-
-    1.  - teminal 1: `make debug`
-
-        - teminal 2: `gdb-multiarch Garret-OS` （之前是riscv64-unknown-elf-gdb）
-
-            然后 `target remote :1234`
-    
-    2. vscode + codelldb: 参考launch.json和tasks.json
 
 ## 问题记录
 
