@@ -14,8 +14,10 @@ Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考
 | `make build-hello` | 仅 `hello` | `hello`，可将目标名换成 `forktest` 等其他程序 |
 | `make build-all TEST=ls` | 全部用户程序 | `ls`，省略 `TEST` 时默认运行 `hello` |
 
-[内核 Makefile](Makefile) 和 [用户态 Makefile](user/Makefile) 使用 C11、`rv64imac_zicsr` 和 `lp64`。`build-*` 会先清理产物，再生成 `ifat.img` 和内核 ELF `Garret-OS`，同时更新 [.vscode/launch.json](.vscode/launch.json) 中的用户程序符号路径。`make qemu` 和 `make debug` 沿用上次构建的启动程序和打包模式。
+[内核 Makefile](Makefile) 和 [用户态 Makefile](user/Makefile) 均使用 C11、`lp64` 和 `-Werror`。`kernel/` 使用 `rv64imac_zicsr_zifencei`，工具链和运行环境需要支持 `fence.i`。`user/` 和共享库 `lib/` 使用 `rv64imac_zicsr`。
 
+- **切换启动程序**　`build-*` 先清理产物，再生成 `ifat.img` 和内核 ELF `Garret-OS`，并更新 [.vscode/launch.json](.vscode/launch.json) 中的用户程序符号路径。
+- **增量构建**　`make Garret-OS`、`make qemu` 和 `make debug` 沿用上次选择的启动程序和打包模式。编译器用 `-MMD -MP` 生成 `.d` 文件，修改头文件会重编译依赖它的对象。修改 [kernel.ld](kernel.ld) 或 [user.ld](user/user.ld) 会重新链接相应的 ELF。镜像内的用户程序更新后，构建系统会重新打包镜像并链接内核。
 - **退出**　在交互式提示符下按 `Ctrl+C` 结束 Shell。正常回收后会看到 `all file systems unmounted.`、`init check memory pass.` 和 `Bye Bye!`。按 `Ctrl+A` 后再按 `x` 退出 QEMU。
 - **调试**　在一个终端执行 `make debug`，另一个终端执行 `gdb-multiarch Garret-OS`，在 GDB 中依次执行 `target remote :1234` 和 `continue`。使用 VS Code 和 CodeLLDB 时，可参考 [launch.json](.vscode/launch.json) 和 [tasks.json](.vscode/tasks.json)。
 - **文件保存**　`disk:` 是内存盘。重启 QEMU 会重新加载内核中打包的初始镜像，运行时创建的文件和链接不会写回宿主机。
@@ -33,12 +35,15 @@ Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考
 | `ls -l hello alias hi` | 前两个名称的链接数都是 2，最后一行显示 `hi -> alias` |
 | `hi` | 经软链接和硬链接找到并运行 `hello` |
 | `ls hello > "my commands"` | 将一行 `hello` 写入文件，双引号保留文件名中的空格 |
+| `"my commands" > invalid-out` | 直接执行文本文件时，终端显示 `sh: invalid executable my commands`，`invalid-out` 为空 |
 | `sh "my commands"` | 从命令文件逐行执行 |
 | `sh < "my commands"` | 从重定向的标准输入读取并执行同一条命令 |
 | `ls hello \| sh` | 将上游输出的程序名交给下游 Shell 执行 |
 | `ln -s "ls hello" step; readlink step \| sh \| sh` | 先创建软链接，再通过三级管道依次输出命令、列出 `hello` 并运行它 |
 
 [Shell](user/sh.c) 在双引号外用分号分隔顺序执行的命令，用竖线连接并发运行的进程。`<` 和 `>` 优先于管道连接，`>` 会创建或截断文件。输入行最多保留 4095 字节，每条命令最多有 32 个参数，含程序名。当前没有后台作业和内建 `cd`。
+
+Shell 在调用 `exec` 前设置重定向。若[加载程序失败](iFAT.md#1-从镜像构建到程序执行)，子进程恢复原标准输出，再报告路径和错误。已经创建或截断的输出文件不会恢复。要执行文本中的命令，请将文件交给 `sh`。
 
 [ls](user/ls.c) 默认列出当前目录并跳过以点开头的名称。`-a` 包含隐藏项，`-l` 显示详细信息，可合并为 `-al`。`--` 结束选项解析。`ls -l` 保留末级软链接，查看指向目录的链接内容时在路径末尾加 `/`。
 
@@ -48,17 +53,38 @@ Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考
 | --- | --- |
 | 启动 | [entry.S](kernel/init/entry.S) 启用 Sv39 并切换到内核虚拟地址。[init_kernel](kernel/init/init.c) 初始化物理内存、异常入口、换页、调度、进程、文件系统和时钟 |
 | 进程与调度 | [proc.c](kernel/proc/proc.c) 管理 `fork`、`exec`、`exit` 和 `wait`。[Stride 调度器](kernel/proc/stride_scheduler.c) 选择可运行进程。[等待队列](kernel/sync/wait.c)、信号量和管程协调阻塞与唤醒 |
-| 异常与系统调用 | [用户库](user/lib/syscall.c) 通过 `ecall` 进入 [trap.c](kernel/trap/trap.c)。[系统调用表](kernel/syscall/syscall.c) 用 `a0` 接收调用号并返回结果，`a1` 至 `a5` 传递参数。不可恢复的用户态访存异常终止故障进程，父进程可继续运行 |
+| 异常与系统调用 | [用户库](user/lib/syscall.c) 通过 `ecall` 进入 [trap.c](kernel/trap/trap.c)。[系统调用表](kernel/syscall/syscall.c) 用 `a0` 接收调用号并返回 64 位结果，`a1` 至 `a5` 传递参数。不可恢复的用户态访存异常终止故障进程，父进程可继续运行 |
 | 文件与设备 | [文件层](kernel/fs/file.c) 管理描述符，标准输入为 0，标准输出为 1。VFS 把磁盘路径交给 [iFAT](iFAT.md)，[匿名管道](kernel/fs/pipe.c) 通过两个端点共享 512 字节环形缓冲区，不占磁盘目录项 |
 
 [内核输出接口](kernel/lib/stdio.h) 和 [用户态输出接口](user/lib/stdio.h) 提供 `putstr`、`put_i64` 和 `put_u64`。内核直接使用控制台，用户程序通过文件描述符输出，因此可接入管道或重定向到文件。
 
+## 进程、调度与时钟
+
+- **创建与回收**　[进程总数上限](kernel/proc/proc.h) 为 4096，计入 `idle`、`init` 和尚未回收的僵尸进程。达到上限时，`fork` 返回 `-E_NO_FREE_PROC`。新内核线程首次进入 C 函数时，栈指针保持 16 字节对齐。`init` 收养孤儿进程，回收所有子进程后才能退出。
+- **终止请求**　[do_kill](kernel/proc/proc.c) 拒绝终止 `idle` 和 `init`，返回 `-E_INVAL`。对普通进程，内核设置退出标志，并唤醒处于可中断等待的进程。子进程首次进入用户态前，以及[陷阱处理](kernel/trap/trap.c)返回用户态前，内核都会检查该标志。即使请求在调度期间到达，进程也会在恢复用户代码前以 `-E_KILLED` 退出。
+- **优先级**　`sys_set_priority` 接收 64 位无符号值。内核将 0 调整为 1，将超过 [BIG_STRIDE](kernel/proc/stride_scheduler.h) 的值限制为 2³⁰。调度器选择 `stride` 最小的进程，每次将其 `stride` 增加 `BIG_STRIDE / priority`，步长至少为 1。优先级越高，步长越小，进程通常能获得更多 CPU 时间。
+- **时间单位**　[sys_gettime](user/lib/syscall.h) 返回 64 位毫秒数，每个时钟滴答计 10 毫秒。`sys_sleep` 的参数和[定时器](kernel/proc/schedule.h)的剩余时间均为 64 位滴答数。因此 `sys_sleep(100)` 约休眠 1 秒，实际恢复执行的时间还取决于调度。若终止请求已唤醒休眠进程，[run_timers](kernel/proc/schedule.c) 在定时器到期时只移除该定时器，避免重复唤醒。
+
+运行 [priority](user/priority.c) 时，除了 `priority pass.`，还应查看五个子进程的工作量比例。程序检查每个子进程的结果是否为正，并打印取整后的比例。提交 `75de5c1` 的 QEMU 回归中，实测比例为 1∶2∶3∶4∶5。[sleep](user/sleep.c) 连续休眠 10 次，每次 100 个滴答，实测共 10000 毫秒。
+
 ## 内存管理
 
-- **地址空间**　[内存布局](kernel/mm/memlayout.h) 规定页大小为 4 KiB。物理内存范围为 `[0x80000000, 0x88000000)`，内核从物理地址 `0x80200000` 启动。`VA_PA_OFFSET` 只用于 DRAM 直接映射。用户地址范围为 `[0x00200000, 0x80000000)`，顶部 1 MiB 为用户栈区，最低一页为保护页。
+[启动日志](kernel/debug/debug.c) 直接读取[内存布局常量](kernel/mm/memlayout.h)。页大小为 4 KiB，以下区间均包含起点、不包含终点。`VA_PA_OFFSET` 只适用于 DRAM 直接映射。
+
+| 区域 | 地址范围 | 用途 |
+| --- | --- | --- |
+| DRAM 物理地址 | `[0x80000000, 0x88000000)` | 共 128 MiB，内核从物理地址 `0x80200000` 启动 |
+| DRAM 直接映射虚拟地址 | `[0xFFFFFFFF80000000, 0xFFFFFFFF88000000)` | 内核通过高地址访问物理内存 |
+| 初始空闲物理页 | `[0x84000000, 0x88000000)` | 从 `KERNEL_END_PA` 到 `DRAM_END_PA`，共 16384 页 |
+| 用户虚拟地址 | `[0x00200000, 0x80000000)` | 由各进程的页表映射。顶部 1 MiB 为用户栈区，栈区最低一页为保护页 |
+
+- **启动页表**　[entry.S](kernel/init/entry.S) 为 Sv39 根页表保留完整的 4 KiB，共 512 项。索引 2 和 510 分别建立 1 GiB 恒等映射和高地址直接映射。索引 511 留零，避免与后续链接的 iFAT 镜像重叠。[test_page](kernel/mm/pmm.c) 根据根表叶子项逐页核对整个 DRAM 直接映射区的物理地址和权限。自测清理时先解除测试映射、刷新 TLB，再回收相应的物理页和页表。
 - **内核分配**　[Best Fit](kernel/mm/best_fit_pmm.c) 管理连续物理页。[SLOB](kernel/mm/slob.c) 保留 `malloc(n)` 和 `free(ptr, n)` 接口，释放时传入原申请大小。最多 4064 字节的请求按 16 字节对齐，在页内首次适配。释放时合并相邻空闲块，整页空闲后归还物理页。更大的请求直接分配连续页。
+- **创建映射**　[vm_map](kernel/mm/vmm.c) 先检查长度和用户地址边界，再按页向外对齐，检查整个区间是否与已有虚拟内存区域（VMA）重叠。相邻区域可以共存。零长度、越界或重叠返回 `-E_INVAL`，分配 VMA 失败返回 `-E_NO_MEM`。
+- **查询映射**　[get_page](kernel/mm/pmm.c) 查询普通页时允许省略页表项输出。若提供输出指针，函数会写入末级页表项的地址，缺少对应页表时写入 `NULL`。只有有效映射才返回物理页对象。
 - **用户页**　[虚拟内存管理器](kernel/mm/vmm.c) 按读、写、取指检查 VMA 权限，为合法缺页分配清零的物理页。内核关闭全局 `SUM`，通过 `copy_from_user()` 和 `copy_to_user()` 逐页检查并复制用户数据。当前 [FIFO 换页](kernel/mm/fifo_swap.c) 用于内存自测，普通用户进程没有自动换出机制。
-- **进程复制**　普通 `fork` 通过 [copy_range](kernel/mm/pmm.c) 逐页复制有效映射。数据页分配失败时返回 `-E_NO_MEM`。创建页表失败时，`copy_range` 先归还未映射的新页。两条路径都由 [copy_vmm 和 do_fork](kernel/proc/proc.c) 回收已建立的子进程资源。
+- **进程复制**　普通 `fork` 通过 [copy_range](kernel/mm/pmm.c) 逐页复制有效映射。复制和解除映射时，若缺少末级页表，`copy_range` 和 `del_range` 会直接跳到下一个 2 MiB 边界。数据页或页表分配失败时返回 `-E_NO_MEM`，未映射的新页由 `copy_range` 归还，其余子进程资源由 [copy_vmm 和 do_fork](kernel/proc/proc.c) 回收。
+- **指令同步**　当前为单核环境。内核在加载 ELF、复制进程地址空间，以及缺页时新建或换入可执行页后，通过 [flush_icache](kernel/mm/vmm.h) 执行 `fence.i`，使后续取指能看到新写入的指令。
 
 ## 项目记录
 
