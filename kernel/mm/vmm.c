@@ -464,7 +464,15 @@ bool copy_from_user(struct vm_manager* vmm, void* dst, const void* src, u64 len,
 bool copy_to_user(struct vm_manager* vmm, void* dst, const void* src, u64 len) {
     if (!len)
         return true;
-    if (!vmm || !g_curr_proc || vmm != g_curr_proc->vmm || !src)
+    if (!g_curr_proc || vmm != g_curr_proc->vmm)
+        return false;
+    return copy_to_vmm(vmm, dst, src, len);
+}
+
+bool copy_to_vmm(struct vm_manager* vmm, void* dst, const void* src, u64 len) {
+    if (!len)
+        return true;
+    if (!vmm || !src)
         return false;
 
     u64 addr = (u64) dst;

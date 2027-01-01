@@ -74,8 +74,11 @@ i32 handle_page_fault(struct vm_manager* vmm, u64 scause, u64 addr);
 
 bool check_vmm(struct vm_manager* vmm, u64 addr, u64 len, bool write);
 
-// 调用方持有当前进程的 vmm 锁
+// 调用方持有目标 vmm 锁。加载器可通过直接映射写入尚未启用的新地址空间。
 struct page* get_user_page(struct vm_manager* vmm, u64 addr, bool write);
+bool copy_to_vmm(struct vm_manager* vmm, void* dst, const void* src, u64 len);
+
+// 系统调用只允许访问当前进程的地址空间。
 bool copy_from_user(struct vm_manager* vmm, void* dst, const void* src, u64 len, bool writable);
 bool copy_to_user(struct vm_manager* vmm, void* dst, const void* src, u64 len);
 

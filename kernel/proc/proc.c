@@ -627,22 +627,22 @@ static i32 read_bin(i32 fd, void* buf, u64 len, u64 offset) {
     return copied == len ? 0 : -E_INVAL_ELF;
 }
 
-// exec 替换旧地址空间或放弃未完成的新栈时，先切回内核页表。
-static void put_curr_vmm() {
-    struct vm_manager* vmm = g_curr_proc->vmm;
-    if (!vmm)
-        return;
-
-    g_curr_proc->p_gpt = g_bpt;
-    write_satp(va2pa((u64) g_bpt));
+// 新映像和参数栈均已就绪，切换页表后才能释放原地址空间。
+static void replace_curr_vmm(struct vm_manager* vmm) {
+    struct vm_manager* old_vmm = g_curr_proc->vmm;
+    vmm->use_count++;
+    g_curr_proc->vmm = vmm;
+    g_curr_proc->p_gpt = vmm->p_gpt;
+    write_satp(va2pa((u64) vmm->p_gpt));
     flush_tlb();
-    g_curr_proc->vmm = NULL;
 
-    vmm->use_count--;
-    if (!vmm->use_count) {
-        del_vmas(vmm);
-        free_gpt(vmm);
-        del_vmm(vmm);
+    if (!old_vmm)
+        return;
+    old_vmm->use_count--;
+    if (!old_vmm->use_count) {
+        del_vmas(old_vmm);
+        free_gpt(old_vmm);
+        del_vmm(old_vmm);
     }
 }
 
@@ -666,8 +666,6 @@ static i32 load_bin(i32 fd, i32 argc, char* const kargv[]) {
     if (num_stack_pages >= USER_PAGE)
         return -E_TOO_BIG;
     u64 sp = USER_STACK_END - arg_size;
-
-    put_curr_vmm();
 
     struct stat stat;
     i32 ret = fstat_file(fd, &stat);
@@ -746,11 +744,11 @@ static i32 load_bin(i32 fd, i32 argc, char* const kargv[]) {
         if (vm_flags & VMA_WRITE) pte_flags |= (PTE_W | PTE_R);
         if (vm_flags & VMA_EXEC) pte_flags |= PTE_X;
 
-        if ((ret = vm_map(vmm, prog.p_va, prog.p_mem_size, vm_flags, NULL))) {
-            del_vmas(vmm);
-            free_gpt(vmm);
-            del_vmm(vmm);
-            return ret;
+        ret = vm_map(vmm, prog.p_va, prog.p_mem_size, vm_flags, NULL);
+        if (ret) {
+            if (ret == -E_INVAL)
+                ret = -E_INVAL_ELF;
+            break;
         }
 
         u64 offset = prog.p_offset;
@@ -842,31 +840,28 @@ static i32 load_bin(i32 fd, i32 argc, char* const kargv[]) {
         return ret;
     }
 
-    // set current process's vmm, satp, and set satp reg = physical addr of Page Table
-    vmm->use_count++;
-    g_curr_proc->vmm = vmm;
-    g_curr_proc->p_gpt = vmm->p_gpt;  // Store kernel virtual address, not physical address
-    write_satp(va2pa((u64) vmm->p_gpt));
-    flush_tlb();
-
     // 先复制字符串，再一次写入 argc、各字符串的用户地址和末尾 NULL。
     u64 dst = sp + stack_args_size;
     lock_vmm(vmm);
     for (i32 i = 0; i < argc; i++) {
         stack_args[i + 1] = dst;
-        if (!copy_to_user(vmm, (void*) dst, kargv[i], arg_len[i])) {
+        if (!copy_to_vmm(vmm, (void*) dst, kargv[i], arg_len[i])) {
             ret = -E_INVAL;
             break;
         }
         dst += arg_len[i];
     }
-    if (!ret && !copy_to_user(vmm, (void*) sp, stack_args, stack_args_size))
+    if (!ret && !copy_to_vmm(vmm, (void*) sp, stack_args, stack_args_size))
         ret = -E_INVAL;
     unlock_vmm(vmm);
     if (ret) {
-        put_curr_vmm();
+        del_vmas(vmm);
+        free_gpt(vmm);
+        del_vmm(vmm);
         return ret;
     }
+
+    replace_curr_vmm(vmm);
 
     // setup trapframe for user environment
     struct trapframe* tf = g_curr_proc->tf;
@@ -941,7 +936,7 @@ static void free_exec_args(char* kargv[]) {
         free(kargv[i], MAX_EXEC_ARG_LEN + 1);
 }
 
-// 先打开可执行文件，成功后再释放旧地址空间。
+// 加载失败时保留原映像和文件表，让调用者处理错误。
 i32 do_execve(const char* name, u64 len, i64 argc, const char* const argv[]) {
     if (!name || !len || argc < 0 || (argc == 0) != (argv == NULL))
         return -E_INVAL;
@@ -992,10 +987,7 @@ i32 do_execve(const char* name, u64 len, i64 argc, const char* const argv[]) {
     if (ret) {
         put_fm(g_curr_proc);
         g_curr_proc->fm = old_fm;
-        if (fd < 0 || g_curr_proc->vmm)
-            return ret;
-        do_exit(ret);
-        PANIC("do_exit returned.");
+        return ret;
     }
 
     dec_fm_use_count(old_fm);

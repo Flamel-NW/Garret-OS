@@ -243,7 +243,9 @@ static i32 runcmd(const struct command* command, i32 read_fd, i32 write_fd) {
     i32 ret = sys_exec(path, strlen(path), command->argc, command->argv);
     if (saved_stdout >= 0)
         move_fd(saved_stdout, FD_STDOUT);
-    if (ret) {
+    if (ret == -E_INVAL_ELF) {
+        putstr("sh: invalid executable "); putstr(path); putch('\n');
+    } else if (ret) {
         putstr("sh: cannot execute "); putstr(path);
         putstr(", error "); put_i64(ret, 10); putch('\n');
     }
@@ -267,19 +269,10 @@ static i32 collect_errors(i32 fds[2]) {
 static i32 wait_pipeline(const i32* pids, i32 count, bool is_output_file) {
     // 所有段都启动后才能等待，否则写端可能在读者启动前就填满管道。
     i32 wait_ret = 0;
-    bool invalid_exec = false;
     for (i32 i = 0; i < count; i++) {
-        i32 status;
-        i32 ret = sys_wait(pids[i], &status);
-        if (ret) {
-            // 退出码写回失败时，子进程仍可回收。
-            if (ret == -E_INVAL)
-                sys_wait(pids[i], NULL);
+        i32 ret = sys_wait(pids[i], NULL);
+        if (ret)
             wait_ret = ret;
-        } else if (status == -E_INVAL_ELF) {
-            // 校验 ELF 时旧地址空间已释放，子进程无法返回 runcmd 报错。
-            invalid_exec = true;
-        }
     }
 
     // fork 后父子进程的偏移量独立，后续输出不能覆盖子进程写入的内容。
@@ -291,8 +284,6 @@ static i32 wait_pipeline(const i32* pids, i32 count, bool is_output_file) {
     if (wait_ret) {
         putstr("sh: wait failed, error "); put_i64(wait_ret, 10); putch('\n');
     }
-    if (invalid_exec)
-        putstr("sh: invalid executable\n");
     return 0;
 }
 
