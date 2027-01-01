@@ -548,8 +548,11 @@ i32 do_wait(i32 pid, i32* exit_code) {
 i32 do_exit(i32 errno) {
     if (g_curr_proc == g_idle_proc)
         PANIC("idle proc can not exit\n");
-    if (g_curr_proc == g_init_proc)
+    if (g_curr_proc == g_init_proc) {
+        // init 负责收养孤儿，只能在所有子进程回收后正常退出。
+        ASSERT(g_curr_proc->child == NULL);
         putstr("init proc exit.\nBye Bye!\n\n");
+    }
 
     struct vm_manager* vmm = g_curr_proc->vmm;
     if (vmm) {
@@ -1002,17 +1005,16 @@ i32 do_yield() {
 
 // do_kill - kill process with pid by set this process flags with PROC_FLAG_EXIT
 i32 do_kill(i32 pid) {
-    struct pcb* proc;
-    if ((proc = get_proc(pid))) {
-        if (!(proc->flags & PROC_FLAG_EXIT)) {
-            proc->flags |= PROC_FLAG_EXIT;
-            if (proc->wait_state & WAIT_INT)
-                wakeup_proc(proc);
-            return 0;
-        }
+    struct pcb* proc = get_proc(pid);
+    if (!proc || proc == g_init_proc || proc == g_idle_proc)
+        return -E_INVAL;
+    if (proc->flags & PROC_FLAG_EXIT)
         return -E_KILLED;
-    }
-    return -E_INVAL;
+
+    proc->flags |= PROC_FLAG_EXIT;
+    if (proc->wait_state & WAIT_INT)
+        wakeup_proc(proc);
+    return 0;
 }
 
 void init_proc() {
