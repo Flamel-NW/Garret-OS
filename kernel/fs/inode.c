@@ -15,6 +15,7 @@ struct inode* alloc_inode(u32 type) {
 void init_inode(struct inode* node, const struct inode_ops* ops, struct fs* fs) {
     node->ref_count = 0;
     node->open_count = 0;
+    init_sem(&node->write_sem, 1);
     node->ops = ops;
     node->fs = fs;
     inc_inode_ref_count(node);

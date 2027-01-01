@@ -6,6 +6,7 @@
 #include "dev.h"
 #include "assert.h"
 #include "ifat.h"
+#include "sem.h"
 
 struct inode;
 struct iobuf;
@@ -53,6 +54,7 @@ struct inode {
     u32 type;                       // inode type
     u32 ref_count;                  // reference count
     u32 open_count;                 // open count
+    struct semaphore write_sem;     // serialize writes and truncation across descriptors
     struct fs* fs;                  // filesystem containing this inode
     const struct inode_ops* ops;    // inode operations
 };
@@ -152,7 +154,10 @@ static inline i32 try_seek_inode(struct inode* node, i64 offset) {
 static inline i32 truncate_inode(struct inode* node, i64 len) {
     check_inode(node);
     ASSERT(node->ops->truncate != NULL);
-    return node->ops->truncate(node, len);
+    down(&node->write_sem);
+    i32 ret = node->ops->truncate(node, len);
+    up(&node->write_sem);
+    return ret;
 }
 
 static inline i32 create_inode(struct inode* node, const char* name,

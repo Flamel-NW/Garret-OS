@@ -312,6 +312,9 @@ static i32 io_ifat_inode_nolock(struct ifat_fs* ifat, struct ifat_inode* info,
             return 0;
         if (remaining > disk_inode->size - iob->offset)
             remaining = disk_inode->size - iob->offset;
+    } else if (iob->append) {
+        // 持有卷锁时确定追加位置，防止多个描述符写到同一个文件尾。
+        iob->offset = disk_inode->size;
     } else if (iob->offset > disk_inode->size) {
         if (iob->offset / IFAT_BLOCK_SIZE >= ifat->super.num_blocks - ifat->first_data_block)
             return -E_NO_SPACE;
@@ -326,8 +329,8 @@ static i32 io_ifat_inode_nolock(struct ifat_fs* ifat, struct ifat_inode* info,
     while (remaining) {
         u64 index = iob->offset / IFAT_BLOCK_SIZE;
         u32 block;
-        bool new_block = write && index >= num_blocks;
-        if (new_block) {
+        bool is_new = write && index >= num_blocks;
+        if (is_new) {
             ret = alloc_ifat_block_nolock(ifat, info, num_blocks, &block);
             if (ret)
                 break;
@@ -351,7 +354,7 @@ static i32 io_ifat_inode_nolock(struct ifat_fs* ifat, struct ifat_inode* info,
             ret = io_ifat_blocks_nolock(ifat, iob->base, block, 1, write);
         } else {
             // 刚分配的块在 ifat->buf 中已有一整块零。
-            if (!new_block) {
+            if (!is_new) {
                 ret = io_ifat_blocks_nolock(ifat, ifat->buf, block, 1, false);
                 if (ret)
                     break;
@@ -848,7 +851,7 @@ static i32 del_ifat_dir_entry_nolock(struct ifat_fs* ifat, struct ifat_inode* in
 
     u64 last_index = size / len - 1;
     struct ifat_disk_entry last;
-    bool moved = false;
+    bool is_moved = false;
     i32 ret = 0;
 
     if (index != last_index) {
@@ -860,7 +863,7 @@ static i32 del_ifat_dir_entry_nolock(struct ifat_fs* ifat, struct ifat_inode* in
             return -E_INVAL;
 
         ret = write_ifat_dir_entry_nolock(ifat, info, index, last.name, last.ino);
-        moved = !ret;
+        is_moved = !ret;
     }
 
     if (!ret)
@@ -870,7 +873,7 @@ static i32 del_ifat_dir_entry_nolock(struct ifat_fs* ifat, struct ifat_inode* in
 
     // 跨块覆盖可能只写了一部分，截断失败时原末项也可能需要恢复。
     bool failed = write_ifat_dir_entry_nolock(ifat, info, index, name, ino) != 0;
-    if (moved && write_ifat_dir_entry_nolock(ifat, info, last_index, last.name, last.ino))
+    if (is_moved && write_ifat_dir_entry_nolock(ifat, info, last_index, last.name, last.ino))
         failed = true;
     if (failed) {
         WARN("failed to restore iFAT directory entries.");

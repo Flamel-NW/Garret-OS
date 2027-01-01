@@ -22,8 +22,8 @@ i32 io_ifat_blocks_nolock(struct ifat_fs* ifat, void* buf, u32 block,
         return -E_INVAL;
 
     // 首次读取超级块时，卷的总块数还未知。
-    bool read_super = !write && block == IFAT_BLOCK_SUPER && num_blocks == 1;
-    u64 limit = read_super ? dev->num_blocks : ifat->super.num_blocks;
+    bool is_super = !write && block == IFAT_BLOCK_SUPER && num_blocks == 1;
+    u64 limit = is_super ? dev->num_blocks : ifat->super.num_blocks;
     if (limit > dev->num_blocks || block >= limit || num_blocks > limit - block)
         return -E_INVAL;
 

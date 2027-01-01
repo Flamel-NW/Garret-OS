@@ -27,7 +27,7 @@ i32 main(void) {
     // 前两项固定为 "." 和 ".."，其余文件的排列顺序由镜像决定。
     struct dirent entry = { 0 };
     i64 index = 0;
-    bool found = false;
+    bool is_found = false;
     i32 ret;
     while ((ret = sys_get_dir_entry(fd, &entry)) == 0) {
         ASSERT(entry.offset == index + 1);
@@ -36,14 +36,14 @@ i32 main(void) {
         else if (index == 1)
             ASSERT(strcmp(entry.name, "..") == 0);
         else if (strcmp(entry.name, "dirtest") == 0) {
-            ASSERT(!found);
-            found = true;
+            ASSERT(!is_found);
+            is_found = true;
         }
         index++;
     }
     ASSERT(ret == -E_NOENT);
     ASSERT(entry.offset == index);
-    ASSERT(found);
+    ASSERT(is_found);
 
     // 目录项序号由调用者保存，重置后可以从头遍历。
     entry.offset = 0;

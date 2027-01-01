@@ -17,6 +17,7 @@ struct file {
     u32 state;
     bool readable;
     bool writable;
+    bool append;
     i32 fd;                 // index in fd_array
     u32 open_count;         // open descriptor and active operations
     i64 offset;             // current byte offset
@@ -35,6 +36,11 @@ i32 open_file(char* path, u32 open_flags);
 i32 close_file(i32 fd);
 i32 read_file(i32 fd, void* base, u64 len, u64* copied);
 i32 write_file(i32 fd, void* base, u64 len, u64* copied);
+
+// 分段写入时只获取一次文件引用和 inode 写锁，所有分段结束后统一释放。
+i32 acquire_file_write(i32 fd, struct file** file_store);
+i32 write_fd_entry(struct file* file, void* base, u64 len, u64* copied);
+void release_file_write(struct file* file);
 
 i32 seek_file(i32 fd, i64 offset, i32 whence);
 i32 fstat_file(i32 fd, struct stat* stat);

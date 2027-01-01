@@ -8,12 +8,14 @@ struct iobuf {
     u64 offset;         // current byte offset in the file or device
     u64 len;            // total bytes requested
     u64 remaining;      // bytes left to transfer
+    bool append;        // start this write at the current end of the file
 };
 
 static inline void init_iobuf(struct iobuf* iob, void* base, u64 len, u64 offset) {
     iob->base = base;
     iob->offset = offset;
     iob->len = iob->remaining = len;
+    iob->append = false;
 }
 
 static inline u64 iobuf_used(const struct iobuf* iob) {

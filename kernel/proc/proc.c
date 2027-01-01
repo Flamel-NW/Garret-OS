@@ -614,7 +614,7 @@ static i32 load_bin(i32 fd) {
         return ret;
     }
 
-    bool entry_valid = false;
+    bool is_valid = false;
     for (u32 i = 0; i < elf.e_phnum; i++) {
         struct prog_header prog;
         u64 phoff = elf.e_phoff + i * sizeof(prog);
@@ -640,7 +640,7 @@ static i32 load_bin(i32 fd) {
 
         if ((prog.p_flags & ELF_PF_X) && elf.e_entry >= prog.p_va &&
                 elf.e_entry - prog.p_va < prog.p_file_size)
-            entry_valid = true;
+            is_valid = true;
 
         struct page* page;
         u32 vm_flags = 0;
@@ -724,7 +724,7 @@ static i32 load_bin(i32 fd) {
         }
     }
     
-    if (ret || !entry_valid) {
+    if (ret || !is_valid) {
         del_vmas(vmm);
         free_gpt(vmm);
         del_vmm(vmm);
@@ -785,13 +785,13 @@ i32 do_execve(const char* name, u64 len) {
 
     struct vm_manager* vmm = g_curr_proc->vmm;
     lock_vmm(vmm);
-    bool valid = check_vmm(vmm, (u64) name, len, false);
-    if (valid)
+    bool is_valid = check_vmm(vmm, (u64) name, len, false);
+    if (is_valid)
         memcpy(path, name, len);
     unlock_vmm(vmm);
 
     path[len] = '\0';
-    if (!valid || strlen(path) != len) {
+    if (!is_valid || strlen(path) != len) {
         free(path, len + 1);
         return -E_INVAL;
     }

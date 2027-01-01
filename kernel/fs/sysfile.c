@@ -133,17 +133,20 @@ i32 do_write(i32 fd, const void* user_buf, u64 len) {
     if (len > INT32_MAX)
         return -E_TOO_BIG;
 
-    if (!check_fd_access(fd, false, true))
-        return -E_INVAL;
+    struct file* file;
+    i32 ret = acquire_file_write(fd, &file);
+    if (ret)
+        return ret;
 
     struct page* page = alloc_page();
-    if (!page)
+    if (!page) {
+        release_file_write(file);
         return -E_NO_MEM;
+    }
 
     u8* buf = (u8*) page2va(page);
     const u8* src = (const u8*) user_buf;
     u64 total = 0;
-    i32 ret = 0;
 
     while (total < len) {
         u64 remaining = len - total;
@@ -157,13 +160,14 @@ i32 do_write(i32 fd, const void* user_buf, u64 len) {
         if (ret)
             break;
 
-        ret = write_file(fd, buf, size, &copied);
+        ret = write_fd_entry(file, buf, size, &copied);
         ASSERT(copied <= size);
         total += copied;
         if (ret || !copied)
             break;
     }
 
+    release_file_write(file);
     free_page(page);
     return total ? (i32) total : ret;
 }

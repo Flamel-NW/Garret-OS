@@ -94,6 +94,7 @@ void dup_fd_entry(struct file* from, struct file* to) {
     to->offset = from->offset;
     to->readable = from->readable;
     to->writable = from->writable;
+    to->append = from->append;
 
     struct inode* node = from->node;
     inc_inode_ref_count(node);
@@ -138,6 +139,7 @@ i32 open_file(char* path, u32 open_flags) {
 
     bool readable = mode != O_WRONLY;
     bool writable = mode != O_RDONLY;
+    bool append = (open_flags & O_APPEND) != 0;
 
     struct file_manager* fm = g_curr_proc->fm;
     struct file* file;
@@ -158,7 +160,7 @@ i32 open_file(char* path, u32 open_flags) {
     }
 
     file->offset = 0;
-    if (open_flags & O_APPEND) {
+    if (append) {
         struct stat stat;
         ret = fstat_inode(node, &stat);
         if (ret || stat.st_size > INT64_MAX) {
@@ -175,6 +177,7 @@ i32 open_file(char* path, u32 open_flags) {
     file->node = node;
     file->readable = readable;
     file->writable = writable;
+    file->append = append;
     open_fd_entry(file);
     i32 fd = file->fd;
     up(&fm->sem);
@@ -236,6 +239,78 @@ i32 read_file(i32 fd, void* base, u64 len, u64* copied) {
     return ret;
 }
 
+i32 acquire_file_write(i32 fd, struct file** file_store) {
+    struct file_manager* fm = g_curr_proc->fm;
+    struct file* file;
+
+    down(&fm->sem);
+    i32 ret = get_fd_entry(fd, &file);
+    if (ret) {
+        up(&fm->sem);
+        return ret;
+    }
+
+    // 先固定描述符槽位，查询类型和等待写锁时均不持有文件表锁。
+    acquire_fd_entry(file);
+    up(&fm->sem);
+
+    if (!file->writable) {
+        u32 type;
+        ret = get_inode_type(file->node, &type);
+
+        down(&fm->sem);
+        release_fd_entry(file);
+        up(&fm->sem);
+
+        if (ret)
+            return ret;
+        return (type & S_IFMT) == S_IFDIR ? -E_IS_DIR : -E_INVAL;
+    }
+
+    down(&file->node->write_sem);
+    *file_store = file;
+    return 0;
+}
+
+void release_file_write(struct file* file) {
+    struct file_manager* fm = g_curr_proc->fm;
+    up(&file->node->write_sem);
+
+    down(&fm->sem);
+    release_fd_entry(file);
+    up(&fm->sem);
+}
+
+// 调用方已通过 acquire_file_write() 取得文件引用和写锁。
+i32 write_fd_entry(struct file* file, void* base, u64 len, u64* copied) {
+    struct file_manager* fm = g_curr_proc->fm;
+    struct iobuf iob;
+
+    down(&fm->sem);
+    init_iobuf(&iob, base, len, (u64) file->offset);
+    iob.append = file->append;
+    up(&fm->sem);
+
+    i32 ret = write_inode(file->node, &iob);
+
+    u64 used = iobuf_used(&iob);
+    *copied = used;
+
+    down(&fm->sem);
+    // 并发 close 后槽位仍由本次写入持有，后续分段仍需使用更新后的偏移。
+    if (used) {
+        if (iob.append && iob.offset <= INT64_MAX)
+            file->offset = (i64) iob.offset;
+        else if (!iob.append && file->offset >= 0 && used <= (u64) (INT64_MAX - file->offset))
+            file->offset += (i64) used;
+        else if (!ret)
+            ret = -E_TOO_BIG;
+    }
+    up(&fm->sem);
+
+    return ret;
+}
+
 i32 write_file(i32 fd, void* base, u64 len, u64* copied) {
     if (!copied)
         return -E_INVAL;
@@ -244,37 +319,13 @@ i32 write_file(i32 fd, void* base, u64 len, u64* copied) {
     if (len && !base)
         return -E_INVAL;
 
-    struct file_manager* fm = g_curr_proc->fm;
     struct file* file;
+    i32 ret = acquire_file_write(fd, &file);
+    if (ret)
+        return ret;
 
-    down(&fm->sem);
-    i32 ret = get_fd_entry(fd, &file);
-    if (ret || !file->writable) {
-        up(&fm->sem);
-        return ret ? ret : -E_INVAL;
-    }
-
-    acquire_fd_entry(file);
-    i64 offset = file->offset;
-    up(&fm->sem);
-
-    struct iobuf iob;
-    init_iobuf(&iob, base, len, (u64) offset);
-    ret = write_inode(file->node, &iob);
-
-    u64 used = iobuf_used(&iob);
-    *copied = used;
-
-    down(&fm->sem);
-    if (file->state == FD_OPENED) {
-        if (file->offset >= 0 && used <= (u64) (INT64_MAX - file->offset))
-            file->offset += (i64) used;
-        else if (!ret)
-            ret = -E_TOO_BIG;
-    }
-    release_fd_entry(file);
-    up(&fm->sem);
-
+    ret = write_fd_entry(file, base, len, copied);
+    release_file_write(file);
     return ret;
 }
 
