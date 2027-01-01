@@ -11,7 +11,7 @@
 
 
 static inline void flush_tlb() {
-    __asm__ volatile ( "sfence.vma" );
+    __asm__ volatile ("sfence.vma" ::: "memory");
 }
 
 struct vm_area;

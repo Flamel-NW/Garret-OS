@@ -67,18 +67,7 @@ void del_test_vmm(struct vm_manager* vmm) {
     for (u64 addr = vma->vm_start; addr < vma->vm_end; addr += PAGE_SIZE)
         del_page(g_bpt, addr);
 
-    pte_t gpte = g_bpt[0];
-    ASSERT((gpte & PTE_V) && !(gpte & (PTE_R | PTE_W | PTE_X)));
-    pte_t* p_mpt = (pte_t*) pte2va(gpte);
-    pte_t mpte = p_mpt[0];
-    ASSERT((mpte & PTE_V) && !(mpte & (PTE_R | PTE_W | PTE_X)));
-
-    // 启动页表仍在使用，先断开测试映射，再归还两级页表。
-    g_bpt[0] = 0;
-    flush_tlb();
-    free_page(pte2page(mpte));
-    free_page(pte2page(gpte));
-
+    free_test_page_table();
     vmm->p_gpt = NULL;
     del_vmm(vmm);
 }

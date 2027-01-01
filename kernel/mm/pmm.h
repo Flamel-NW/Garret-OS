@@ -54,6 +54,7 @@ struct pm_manager {
 
 // init_pmm - initialize the physical memory management
 void init_pmm();
+void free_test_page_table();
 
 // alloc_pages - call pmm->alloc_pages to allocate a continuous n * PAGE_SIZE memory
 struct page* alloc_pages(u64 n);

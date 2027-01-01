@@ -271,11 +271,11 @@ void del_page(pte_t* p_gpt, u64 addr) {
     pte_t* p_pte = get_pte(p_gpt, addr, 0);
     if (p_pte && *p_pte & PTE_V) {
         struct page* page = pte2page(*p_pte);
-        page->ref--;
-        if (!page->ref) 
-            free_page(page);
         *p_pte = 0;
         flush_tlb();
+        page->ref--;
+        if (!page->ref)
+            free_page(page);
     }
 }
 
@@ -294,6 +294,21 @@ struct page* alloc_page_gpte(pte_t* p_gpt, u64 addr, u32 flags) {
         }
     }
     return page;
+}
+
+// 启动自测独占 g_bpt[0]，只使用第一张末级页表。
+void free_test_page_table() {
+    pte_t gpte = g_bpt[0];
+    ASSERT((gpte & PTE_V) && !(gpte & (PTE_R | PTE_W | PTE_X)));
+    pte_t* p_mpt = (pte_t*) pte2va(gpte);
+    pte_t mpte = p_mpt[0];
+    ASSERT((mpte & PTE_V) && !(mpte & (PTE_R | PTE_W | PTE_X)));
+
+    // 启动页表仍在使用，先断开测试映射，再归还两级页表。
+    g_bpt[0] = 0;
+    flush_tlb();
+    free_page(pte2page(mpte));
+    free_page(pte2page(gpte));
 }
 
 static void test_page() {
@@ -340,13 +355,7 @@ static void test_page() {
 
     ASSERT(pte2page(g_bpt[0])->ref == 1);
 
-    pte_t* p_gpt1 = g_bpt;
-    pte_t* p_gpt2 = (pte_t*) page2va(pte2page(g_bpt[0]));
-
-    free_page(pte2page(p_gpt1[0]));
-    free_page(pte2page(p_gpt2[0]));
-    g_bpt[0] = 0;
-
+    free_test_page_table();
     ASSERT(num_free_pages == count_free_pages());
 
     num_free_pages = count_free_pages();
@@ -383,13 +392,9 @@ static void test_page() {
     *(char *)(page2va(p) + 0x100) = '\0';
     ASSERT(strlen((const char *)0x100) == 0);
 
-    p_gpt1 = g_bpt;
-    p_gpt2 = (pte_t*) page2va(pte2page(g_bpt[0]));
-    free_page(p);
-    free_page(pte2page(p_gpt1[0]));
-    free_page(pte2page(p_gpt2[0]));
-    g_bpt[0] = 0;
-
+    del_page(g_bpt, 0x100);
+    del_page(g_bpt, 0x100 + PAGE_SIZE);
+    free_test_page_table();
     ASSERT(num_free_pages == count_free_pages());
 
     putstr("test_page() succeed!\n\n");
