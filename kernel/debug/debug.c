@@ -2,6 +2,7 @@
 #include "defs.h"
 #include "stdio.h"
 #include "pmm.h"
+#include "memlayout.h"
 
 
 // print_kernel_info -- print the information about kernel, including the location
@@ -16,26 +17,23 @@ void print_kernel_info() {
     putstr("\tend\t\t0x"); put_u64((u64) end, 16); putstr("\t(virtual)\n\n");
 }
 
+static void print_address(const char* name, u64 addr) {
+    putch('\t'); putstr(name); putstr("\t0x"); put_u64(addr, 16); putch('\n');
+}
+
 void print_memory_info() {
     putstr("Memory layout:\n");
-
-    putstr("\tDRAM_BEGIN_PA\t0x80000000\n");
-    putstr("\tDRAM_BEGIN_VA\t0xFFFFFFFFC0000000\n");
-
-    putstr("\tDRAM_END_PA\t0x88000000\n");
-    putstr("\tDRAM_END_VA\t0xFFFFFFFFC8000000\n");
-
-    putstr("\tKERNEL_BEGIN_PA\t0x80200000\n");
-    putstr("\tKERNEL_BEGIN_VA\t0xFFFFFFFFC0200000\n");
-
-    putstr("\tKERNEL_END_PA\t0x82000000\n");
-    putstr("\tKERNEL_END_VA\t0xFFFFFFFFC2000000\n");
-
-    putstr("\tUSER_BEGIN_PA\t0x82000000\n");
-    putstr("\tUSER_BEGIN_VA\t0xFFFFFFFFC2000000\n");
-
-    putstr("\tUSER_END_PA\t0x88000000\n");
-    putstr("\tUSER_END_VA\t0xFFFFFFFFC8000000\n\n");
+    print_address("DRAM_BEGIN_PA", DRAM_BEGIN_PA);
+    print_address("DRAM_BEGIN_VA", DRAM_BEGIN_VA);
+    print_address("DRAM_END_PA", DRAM_END_PA);
+    print_address("DRAM_END_VA", DRAM_END_VA);
+    print_address("KERNEL_BEGIN_PA", KERNEL_BEGIN_PA);
+    print_address("KERNEL_BEGIN_VA", KERNEL_BEGIN_VA);
+    print_address("KERNEL_END_PA", KERNEL_END_PA);
+    print_address("KERNEL_END_VA", KERNEL_END_VA);
+    print_address("USER_BEGIN_VA", USER_BEGIN);
+    print_address("USER_END_VA", USER_END);
+    putch('\n');
 }
 
 void print_pages_info () {
@@ -55,7 +53,7 @@ void print_pages_info () {
     putstr("\tnumber of kernel-reserved pages (DRAM_BEGIN ~ KERNEL_END)\n");
     putstr("\t\t\t"); put_u64((u64) g_num_kernel_pages, 10); putch('\n');
 
-    putstr("\tnumber of free pages (USER_BEGIN ~ USER_END)\n");
+    putstr("\tnumber of free pages (KERNEL_END_PA ~ DRAM_END_PA)\n");
     putstr("\t\t\t"); put_u64((u64) g_num_free_pages, 10); 
     putstr("\n\n");
 }
