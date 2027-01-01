@@ -133,14 +133,11 @@ void run_timers() {
             while (!timer->expires) {
                 list = list->next;
                 struct pcb* proc = timer->proc;
-                if (proc->wait_state) {
-                    ASSERT(proc->wait_state & WAIT_INT);
-                }
-                else {
-                    putstr("pid = "); put_i64(proc->pid, 10); putch('\n');
-                    WARN("process's wait_state == 0.\n");
-                }
-                wakeup_proc(proc);
+                // kill 可能已唤醒该进程，但 do_sleep() 尚未恢复执行并摘除定时器。
+                if (proc->wait_state == WAIT_TIMER)
+                    wakeup_proc(proc);
+                else
+                    ASSERT(proc->state == PROC_RUNNABLE && (proc->flags & PROC_FLAG_EXIT));
                 del_timer(timer);
                 if (list == &g_timer_list)
                     break;

@@ -45,6 +45,9 @@ void fork_ret(struct trapframe* tf);
 // NOTE: the addr of curr_fork_ret is setted in copy_proc function
 //       after switch_to, the current proc will execute here.
 static inline void curr_fork_ret() {
+    // 新子进程首次运行时不会经过 trap() 的返回路径。
+    if (!(g_curr_proc->tf->sstatus & SSTATUS_SPP) && (g_curr_proc->flags & PROC_FLAG_EXIT))
+        do_exit(-E_KILLED);
     fork_ret(g_curr_proc->tf);
 }
 
@@ -505,6 +508,8 @@ i32 do_wait(i32 pid, i32* exit_code) {
         }
 
         if (has_child) {
+            if (g_curr_proc->flags & PROC_FLAG_EXIT)
+                do_exit(-E_KILLED);
             g_curr_proc->state = PROC_SLEEPING;
             g_curr_proc->wait_state = WAIT_CHILD;
             schedule();
@@ -1083,6 +1088,8 @@ void set_priority(u32 priority) {
 // do_sleep - set current process state to sleep and add timer with "time"
 //          - then cal scheduler. if process run again, delete timer first.
 i32 do_sleep(u32 time) {
+    if (g_curr_proc->flags & PROC_FLAG_EXIT)
+        return -E_KILLED;
     if (!time)
         return 0;
 

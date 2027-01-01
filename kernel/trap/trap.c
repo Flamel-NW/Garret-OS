@@ -189,16 +189,15 @@ void trap(struct trapframe* tf) {
         struct trapframe* old_tf = g_curr_proc->tf;
         g_curr_proc->tf = tf;
 
-        bool is_kernel_trap = check_kernel_trap(tf);
-
         trap_dispatch(tf);
 
         g_curr_proc->tf = old_tf;
-        if (!is_kernel_trap) {
+        if (!check_kernel_trap(tf)) {
+            if (g_curr_proc->need_reschedule && !(g_curr_proc->flags & PROC_FLAG_EXIT))
+                schedule();
+            // 让出 CPU 期间也可能收到 kill，返回用户态前检查最终状态。
             if (g_curr_proc->flags & PROC_FLAG_EXIT)
                 do_exit(-E_KILLED);
-            if (g_curr_proc->need_reschedule)
-                schedule();
         }
     } else {
         trap_dispatch(tf);
