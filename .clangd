@@ -1,4 +1,5 @@
 CompileFlags:
+  Remove: ["-march=*", "-mabi=*"]
   # 强制禁止所有系统搜索路径
   Add: [
     "-target", "riscv64-unknown-elf", # 明确架构，防止按主机架构解析
@@ -6,10 +7,20 @@ CompileFlags:
     "-nostdlibinc",                   # 禁止标准库头文件
     "-nobuiltininc",                  # 连编译器自带的内置头文件也不要找
     "-ffreestanding",                 # 独立环境声明
-    "-mabi=lp64",
-    "-march=rv64gc",
-    "-nobuiltininc"
+    "-mabi=lp64"
   ]
 
 Index:
   Background: Build  # 开启后台索引，提高跳转速度
+
+---
+If:
+  PathMatch: kernel/.*
+CompileFlags:
+  Add: ["-march=rv64imac_zicsr_zifencei"]
+
+---
+If:
+  PathExclude: kernel/.*
+CompileFlags:
+  Add: ["-march=rv64imac_zicsr"]
