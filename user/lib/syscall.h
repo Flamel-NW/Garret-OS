@@ -16,7 +16,7 @@ i32 sys_fork();
 i32 sys_wait(i32 pid, i32* wait_status);
 i32 sys_getpid();
 i32 sys_kill(i32 pid);
-i32 sys_gettime(void);
+u64 sys_gettime(void);
 void sys_set_priority(u64 priority);
 i32 sys_sleep(u64 time);
 

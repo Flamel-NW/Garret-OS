@@ -3,7 +3,7 @@
 #include "unistd.h"
 
 
-static inline i32 syscall(u64 num, u64 arg0, u64 arg1, u64 arg2,
+static inline i64 syscall(u64 num, u64 arg0, u64 arg1, u64 arg2,
         u64 arg3, u64 arg4) {
     register u64 a0 __asm__ ("a0") = num;
     register u64 a1 __asm__ ("a1") = arg0;
@@ -17,7 +17,7 @@ static inline i32 syscall(u64 num, u64 arg0, u64 arg1, u64 arg2,
         : "r" (a1), "r" (a2), "r" (a3), "r" (a4), "r" (a5)
         : "memory");
 
-    return (i32) a0;
+    return (i64) a0;
 }
 
 i32 sys_yield() {
@@ -52,7 +52,7 @@ i32 sys_kill(i32 pid) {
     return syscall(SYS_KILL, pid, 0, 0, 0, 0);
 }
 
-i32 sys_gettime(void) {
+u64 sys_gettime(void) {
     return syscall(SYS_GETTIME, 0, 0, 0, 0, 0);
 }
 

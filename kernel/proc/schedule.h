@@ -6,7 +6,7 @@
 #define MAX_TIME_SLICE 5
 
 struct timer {
-    u32 expires;                // the left ticks
+    u64 expires;                // the left ticks
     struct pcb* proc;           // the proc wait in this timer. If the expire time is and, then this porc will be scheduled
     struct list timer_link;
 };

@@ -23,15 +23,15 @@ i32 main(void) {
     memset(pids, 0, sizeof(pids));
     sys_set_priority(TOTAL + 1);
 
-    u32 start_time = (u32) sys_gettime();
-    u32 time;
+    u64 start_time = sys_gettime();
+    u64 time;
     for (i32 i = 0; i < TOTAL; i++) {
         if ((pids[i] = sys_fork()) == 0) {
             sys_set_priority(i + 1);
-            if ((u32) sys_gettime() - start_time >= WARMUP_TIME)
+            if (sys_gettime() - start_time >= WARMUP_TIME)
                 sys_exit(-1);
 
-            while ((u32) sys_gettime() - start_time < WARMUP_TIME)
+            while (sys_gettime() - start_time < WARMUP_TIME)
                 spin_delay();
 
             acc[i] = 0;
@@ -41,14 +41,14 @@ i32 main(void) {
                 if (acc[i] % 4000 != 0)
                     continue;
 
-                time = (u32) sys_gettime() - start_time - WARMUP_TIME;
+                time = sys_gettime() - start_time - WARMUP_TIME;
                 if (time >= MAX_TIME)
                     break;
             }
 
             putstr("child pid "); put_i64(sys_getpid(), 10);
             putstr(", acc "); put_i64(acc[i], 10);
-            putstr(", time "); put_i64(time, 10); putch('\n');
+            putstr(", time "); put_u64(time, 10); putch('\n');
             sys_exit((i32) acc[i]);
         }
         if (pids[i] < 0) {
@@ -65,10 +65,10 @@ i32 main(void) {
         if (sys_wait(pids[i], &status[i]) || status[i] <= 0)
             PANIC("priority: invalid child result\n");
 
-        time = (u32) sys_gettime() - start_time - WARMUP_TIME;
+        time = sys_gettime() - start_time - WARMUP_TIME;
         putstr("main: pid "); put_i64(pids[i], 10);
         putstr(", acc "); put_i64(status[i], 10);
-        putstr(", time "); put_i64(time, 10); putch('\n');
+        putstr(", time "); put_u64(time, 10); putch('\n');
     }
     putstr("main: wait pids over\n");
     putstr("stride sched correct result:");

@@ -1081,7 +1081,7 @@ void run_idle() {
 }
 
 // set the process's priority (bigger value will get more CPU time)
-void set_priority(u32 priority) {
+void set_priority(u64 priority) {
     // 保证 BIG_STRIDE / priority 至少为 1，每次被选中后都能推进 stride。
     if (!priority)
         priority = 1;
@@ -1093,7 +1093,7 @@ void set_priority(u32 priority) {
 
 // do_sleep - set current process state to sleep and add timer with "time"
 //          - then cal scheduler. if process run again, delete timer first.
-i32 do_sleep(u32 time) {
+i32 do_sleep(u64 time) {
     if (g_curr_proc->flags & PROC_FLAG_EXIT)
         return -E_KILLED;
     if (!time)

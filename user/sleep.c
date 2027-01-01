@@ -12,7 +12,7 @@ void sleep(i32 pid) {
 }
 
 i32 main() {
-    i32 time = sys_gettime();
+    u64 time = sys_gettime();
 
     i32 pid = sys_fork();
     if (!pid)
@@ -20,7 +20,7 @@ i32 main() {
 
     i32 code;
     ASSERT(sys_wait(pid, &code) == 0 && code == 0);
-    putstr("use "); put_i64(sys_gettime() - time, 10); putstr(" msecs.\n");
+    putstr("use "); put_u64(sys_gettime() - time, 10); putstr(" msecs.\n");
 
     putstr("sleep pass.\n");
     return 0;

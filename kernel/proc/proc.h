@@ -168,10 +168,10 @@ i32 do_yield();
 // do_kill - kill process with pid by set this process flags with PROC_FLAG_EXIT
 i32 do_kill(i32 pid);
 
-void set_priority(u32 priority);
+void set_priority(u64 priority);
 
 // do_sleep - set current process state to sleep and add timer with "time"
 //          - then cal scheduler. if process run again, delete timer first.
-i32 do_sleep(u32 time);
+i32 do_sleep(u64 time);
 
 #endif // __KERNEL_PROC_H__
