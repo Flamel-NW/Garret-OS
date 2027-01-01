@@ -7,9 +7,10 @@
 #define MATSIZE 10
 #define TOTAL   21
 
-static i32 mata[MATSIZE][MATSIZE];
-static i32 matb[MATSIZE][MATSIZE];
-static i32 matc[MATSIZE][MATSIZE];
+// 反复平方会超出整数范围，统一按模 2^32 计算。
+static u32 mata[MATSIZE][MATSIZE];
+static u32 matb[MATSIZE][MATSIZE];
+static u32 matc[MATSIZE][MATSIZE];
 
 void work(u32 times) {
     for (i32 i = 0; i < MATSIZE; i++)
@@ -65,8 +66,12 @@ i32 main(void) {
     putstr("sys_fork ok.\n");
 
     for (i32 i = 0; i < TOTAL; i++) {
-        if (sys_wait(0, NULL) != 0) {
-            putstr("sys_wait failed.\n");
+        i32 status;
+        i32 ret = sys_wait(pids[i], &status);
+        if (!ret)
+            pids[i] = 0;
+        if (ret || status) {
+            putstr("matrix: wait or child failed.\n");
             kill_children(pids);
             PANIC("FAIL: T.T\n");
         }
