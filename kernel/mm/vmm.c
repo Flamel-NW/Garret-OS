@@ -7,6 +7,7 @@
 #include "errno.h"
 #include "memlayout.h"
 #include "page.h"
+#include "riscv.h"
 #include "stdio.h"
 #include "stdlib.h"
 #include "swap.h"
@@ -200,8 +201,12 @@ void test_vmm() {
     putstr("test_vmm succeed!\n\n");
 }
 
-i32 handle_page_fault(struct vm_manager* vmm, u64 addr) {
-    i32 errno = -E_INVAL;
+// 用户栈向低地址增长，栈 VMA 的最低一页始终留作保护页。
+static inline bool check_stack_guard_page(const struct vm_area* vma, u64 addr) {
+    return (vma->vm_flags & VMA_STACK) && addr - vma->vm_start < PAGE_SIZE;
+}
+
+i32 handle_page_fault(struct vm_manager* vmm, u64 scause, u64 addr) {
     // try to find a vma which include addr
     struct vm_area* vma = find_vma(vmm, addr);
 
@@ -210,34 +215,72 @@ i32 handle_page_fault(struct vm_manager* vmm, u64 addr) {
     if (!vma || vma->vm_start > addr) {
         putstr("invalid addr 0x"); put_u64(addr, 16);
         putstr(", and can not find it in vma\n");
-        return errno;
+        return -E_INVAL;
     }
 
-    u32 pte_flags = 0;
+    // 先检查本次访问的权限，避免为非法访问分配页表或换入页面。
+    u32 vm_flags;
+    switch (scause) {
+        case SCAUSE_LPF:
+            vm_flags = VMA_READ;
+            break;
+        case SCAUSE_SPF:
+            vm_flags = VMA_WRITE;
+            break;
+        case SCAUSE_IPF:
+            vm_flags = VMA_EXEC;
+            break;
+        default:
+            return -E_INVAL;
+    }
+    if (!(vma->vm_flags & vm_flags) || check_stack_guard_page(vma, addr))
+        return -E_INVAL;
+
+    // 启动自测使用内核页表，只有进程的映射需要允许用户态访问。
+    u32 pte_flags = vmm == g_test_vmm ? 0 : PTE_U;
+    if (vma->vm_flags & VMA_READ)
+        pte_flags |= PTE_R;
+    // Sv39 不允许只写不可读的页表项。
     if (vma->vm_flags & VMA_WRITE)
         pte_flags |= PTE_R | PTE_W;
+    if (vma->vm_flags & VMA_EXEC)
+        pte_flags |= PTE_X;
     addr = rounddown(addr, PAGE_SIZE);
-    errno = -E_NO_MEM;
 
-    pte_t* p_pte = get_pte(vmm->p_gpt, addr, 1);
-    if (!(*p_pte)) {
-        if (!alloc_page_gpte(vmm->p_gpt, addr, pte_flags)) {
+    pte_t* p_pte = get_pte(vmm->p_gpt, addr, true);
+    if (!p_pte)
+        return -E_NO_MEM;
+
+    pte_t pte = *p_pte;
+    if (!pte) {
+        struct page* page = alloc_page_gpte(vmm->p_gpt, addr, pte_flags);
+        if (!page) {
             WARN("alloc_page_gpte fail");
-            return errno;
+            return -E_NO_MEM;
         }
-    } else {
-        if (g_swap_init_flag) {
-            struct page* page = NULL;
-            swap_in(vmm, addr, &page);
-            add_page(vmm->p_gpt, page, addr, pte_flags);
-            swap_set_swappable(vmm, page);
-            page->pra_addr = addr;
-        } else {
-            putstr("no swap_init but p_pte is 0x"); put_u64(*p_pte, 16);
-            putstr(" failed\n");
-            return errno;
-        }
+        memset((void*) page2va(page), 0, PAGE_SIZE);
+        return 0;
     }
+
+    // 已有映射上的缺页不能通过换入解决，保留原页和权限。
+    if (pte & PTE_V)
+        return -E_INVAL;
+
+    // swap_out() 用虚拟页号作为槽号，换入前核对编码和设备范围。
+    u64 offset = pte >> SWAP_SHIFT;
+    if (!g_swap_init_flag || pte != addr2swap(addr) ||
+            offset >= count_ide_sects(DEV_SWAP) / PAGE_SECT || offset > UINT32_MAX / PAGE_SECT)
+        return -E_SWAP_FAULT;
+
+    struct page* page = NULL;
+    swap_in(vmm, addr, &page);
+    i32 ret = add_page(vmm->p_gpt, page, addr, pte_flags);
+    if (ret) {
+        free_page(page);
+        return ret;
+    }
+    page->pra_addr = addr;
+    swap_set_swappable(vmm, page);
     return 0;
 }
 
@@ -351,11 +394,10 @@ bool check_vmm(struct vm_manager* vmm, u64 addr, u64 len, bool write) {
         u64 begin = addr;
         u64 end = addr + len;
         while (begin < end) {
-            if (!(vma = find_vma(vmm, begin)) || 
+            if (!(vma = find_vma(vmm, begin)) ||
                     begin < vma->vm_start ||
                     !(vma->vm_flags & (write ? VMA_WRITE : VMA_READ)) ||
-                    (write && (vma->vm_flags & VMA_STACK) &&
-                    begin < vma->vm_start + PAGE_SIZE))
+                    check_stack_guard_page(vma, begin))
                 return false;
             begin = vma->vm_end;
         }

@@ -32,7 +32,29 @@ static inline void print_page_fault(struct trapframe* tf) {
     putch((tf->scause == SCAUSE_SPF) ? 'W' : 'R'); putch('\n');
 }
 
-static i32 page_fault_handler(struct trapframe* tf) {
+static void unhandled_exception_handler(struct trapframe* tf, i32 page_fault_errno) {
+    if (!g_curr_proc || g_test_vmm || check_kernel_trap(tf)) {
+        print_trapframe(tf);
+        if (page_fault_errno) {
+            putstr("ERRNO: "); put_i64(page_fault_errno, 10); putch('\n');
+            PANIC("handle page fault failed.");
+        }
+        PANIC("unhandled exception.");
+    }
+
+    putstr("pid = "); put_i64(g_curr_proc->pid, 10);
+    putstr(", scause = 0x"); put_u64(tf->scause, 16);
+    putstr(", stval = 0x"); put_u64(tf->stval, 16);
+    putstr(", sepc = 0x"); put_u64(tf->sepc, 16);
+    if (page_fault_errno) {
+        putstr(", errno = "); put_i64(page_fault_errno, 10);
+    }
+    putstr(", killed by kernel.\n");
+    // 由 trap() 恢复原 trapframe 后统一退出，不再返回故障指令。
+    g_curr_proc->flags |= PROC_FLAG_EXIT;
+}
+
+static void page_fault_handler(struct trapframe* tf) {
     putstr("paged fault at 0x"); put_u64(tf->stval, 16); putch('\n');
     if (g_test_vmm)
         print_page_fault(tf);
@@ -50,7 +72,9 @@ static i32 page_fault_handler(struct trapframe* tf) {
         vmm = g_curr_proc->vmm;
     }
 
-    return handle_page_fault(vmm, tf->stval);
+    i32 ret = handle_page_fault(vmm, tf->scause, tf->stval);
+    if (ret)
+        unhandled_exception_handler(tf, ret);
 }
 
 static void poll_console_input() {
@@ -86,7 +110,7 @@ static void interrupt_handler(struct trapframe* tf) {
 }
 
 static void exception_handler(struct trapframe* tf) {
-    i32 errno;
+    // 已处理的异常直接返回，其余同步异常在 switch 后统一处理。
     switch (tf->scause) {
         case SCAUSE_IAM:
             putstr("Instruction address misaligned\n");
@@ -99,73 +123,55 @@ static void exception_handler(struct trapframe* tf) {
             break;
         case SCAUSE_B:
             putstr("Breakpoint\n");
+            if (!check_kernel_trap(tf))
+                break;
             putstr("ebreak caught at 0x"); put_u64(tf->sepc, 16);
             putstr("\n\n");
+            // init_kernel() 和 kernel_execve() 都使用 16 位 c.ebreak。
             tf->sepc += 2;
             if (tf->gpr.a7 == EBREAK_MAGIC) {
                 syscall();
             }
-            break;
+            return;
         case SCAUSE_LAM:
             putstr("Load address misaligned\n");
             break;
         case SCAUSE_LAF:
             putstr("Load access fault\n");
-            if ((errno = page_fault_handler(tf))) {
-                print_trapframe(tf); 
-                putstr("ERRNO: "); put_i64(errno, 10); putch('\n');
-                PANIC("handle page fault failed.");
-            }
             break;
         case SCAUSE_SAM:
             putstr("Store/AMO address misaligned\n");
             break;
         case SCAUSE_SAF:
             putstr("Store/AMO access fault\n");
-            if ((errno = page_fault_handler(tf))) {
-                print_trapframe(tf); 
-                putstr("ERRNO: "); put_i64(errno, 10); putch('\n');
-                PANIC("handle page fault failed.");
-            }
             break;
         case SCAUSE_ECFU:
             // putstr("Environment call from U-mode\n");
             tf->sepc += 4;
             syscall();
-            break;
+            return;
         case SCAUSE_ECFS:
             putstr("Environment call from S-mode\n");
             tf->sepc += 4;
             syscall();
-            break;
+            return;
         case SCAUSE_IPF:
             putstr("Instruction page fault\n");
-            if ((errno = page_fault_handler(tf))) {
-                print_trapframe(tf); 
-                putstr("ERRNO: "); put_i64(errno, 10); putch('\n');
-                PANIC("handle page fault failed.");
-            }
-            break;
+            page_fault_handler(tf);
+            return;
         case SCAUSE_LPF:
             putstr("Load page fault\n");
-            if ((errno = page_fault_handler(tf))) {
-                print_trapframe(tf); 
-                putstr("ERRNO: "); put_i64(errno, 10); putch('\n');
-                PANIC("handle page fault failed.");
-            }
-            break;
+            page_fault_handler(tf);
+            return;
         case SCAUSE_SPF:
             putstr("Store/AMO page fault\n");
-            if ((errno = page_fault_handler(tf))) {
-                print_trapframe(tf); 
-                putstr("ERRNO: "); put_i64(errno, 10); putch('\n');
-                PANIC("handle page fault failed.");
-            }
-            break;
+            page_fault_handler(tf);
+            return;
         default:
-            print_trapframe(tf);
+            putstr("Unknown exception\n");
             break;
     }
+    unhandled_exception_handler(tf, 0);
 }
 
 static inline void trap_dispatch(struct trapframe* tf) {

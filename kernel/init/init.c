@@ -43,8 +43,9 @@ i32 init_kernel() {
 
     init_timer();
 
-    // V I: P27
-    __asm__ volatile ( "ebreak" :: );
+    // 启动断点只检查异常返回，清零 a7 以免误匹配 EBREAK_MAGIC。
+    register u64 a7 __asm__ ("a7") = 0;
+    __asm__ volatile ("c.ebreak" :: "r" (a7));
 
     run_idle();
 }

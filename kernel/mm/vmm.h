@@ -70,7 +70,7 @@ struct vm_area* init_vma(u64 vm_start, u64 vm_end, u32 vm_flags);
 void add_vma(struct vm_manager* vmm, struct vm_area* vma);
 
 struct vm_area *find_vma(struct vm_manager *vmm, u64 addr);
-i32 handle_page_fault(struct vm_manager* vmm, u64 addr);
+i32 handle_page_fault(struct vm_manager* vmm, u64 scause, u64 addr);
 
 bool check_vmm(struct vm_manager* vmm, u64 addr, u64 len, bool write);
 

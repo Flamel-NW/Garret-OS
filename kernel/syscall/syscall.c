@@ -1,6 +1,8 @@
 #include "defs.h"
 
+#include "errno.h"
 #include "proc.h"
+#include "riscv.h"
 #include "timer.h"
 #include "trap.h"
 #include "unistd.h"
@@ -152,22 +154,27 @@ static i32 (*syscalls[]) (u64 arg[]) = {
 
 void syscall() {
     struct trapframe* tf = g_curr_proc->tf;
-    u64 arg[5];
-    i32 num = tf->gpr.a0;
-    i32 num_syscalls = sizeof(syscalls) / sizeof(syscalls[0]);
-    if (num >= 0 && num < num_syscalls) {
-        if (syscalls[num]) {
-            arg[0] = tf->gpr.a1;
-            arg[1] = tf->gpr.a2;
-            arg[2] = tf->gpr.a3;
-            arg[3] = tf->gpr.a4;
-            arg[4] = tf->gpr.a5;
-            tf->gpr.a0 = syscalls[num](arg);
-            return;
-        }
+    // 保留完整的调用号，避免截断高 32 位后误匹配合法表项。
+    u64 num = tf->gpr.a0;
+    u64 num_syscalls = sizeof(syscalls) / sizeof(syscalls[0]);
+    if (num < num_syscalls && syscalls[num]) {
+        u64 arg[5];
+        arg[0] = tf->gpr.a1;
+        arg[1] = tf->gpr.a2;
+        arg[2] = tf->gpr.a3;
+        arg[3] = tf->gpr.a4;
+        arg[4] = tf->gpr.a5;
+        tf->gpr.a0 = syscalls[num](arg);
+        return;
     }
+
+    if (!(tf->sstatus & SSTATUS_SPP)) {
+        tf->gpr.a0 = -E_UNIMP;
+        return;
+    }
+
     print_trapframe(tf);
-    putstr("undifined syscall "); put_i64(num, 10);
+    putstr("undefined syscall "); put_u64(num, 10);
     putstr(", pid = "); put_i64(g_curr_proc->pid, 10);
     putstr(", name = "); putstr(g_curr_proc->name); putstr(".\n");
     PANIC("");
