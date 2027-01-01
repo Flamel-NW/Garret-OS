@@ -52,3 +52,13 @@ i32 write_ide_sects(u32 dev_id, const void* src, u32 dst_sect, u64 num_sects) {
 
     return dev->write_sects(dev, src, dst_sect, num_sects);
 }
+
+i32 flush_ide_device(u32 dev_id) {
+    if (!check_ide_device(dev_id))
+        return -E_NO_DEV;
+
+    struct ide_device* dev = &g_ide_devices[dev_id];
+    if (!dev->flush)
+        return -E_NA_DEV;
+    return dev->flush(dev);
+}

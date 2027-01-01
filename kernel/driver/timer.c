@@ -8,12 +8,12 @@
 
 volatile u64 g_ticks;
 
-// QEMU virt 的 timebase 为 10 MHz，每 10 ms 计一个滴答。
-#define TIMER_INTERVAL 100000
+// 每 10 ms 计一个滴答。
+#define TIMER_INTERVAL (TIMER_FREQ / 100)
 
 static u64 g_next_timer;
 
-static u64 get_cycles() {
+u64 get_cycles() {
     u64 n;
     __asm__ volatile (
         "rdtime %0"

@@ -20,6 +20,10 @@
 //                            |                                 |
 //     DRAM_BEGIN_VA -------> +---------------------------------+ 0x FFFFFFFF 80000000
 //                            |        Invalid Memory (*)       | --/--
+//                 ---------> +---------------------------------+ 0x FFFFFFFF 40001000
+//                            |       VirtIO Block MMIO         | RW/--
+//     VIRTIO_DISK_VA ------> +---------------------------------+ 0x FFFFFFFF 40000000
+//                            |        Invalid Memory (*)       | --/--
 //     USER(_STACK)_END ----> +---------------------------------+ 0x 00000000 80000000
 //                            |           User stack            |
 //     USER_STACK_BEGIN ----> +---------------------------------+ 0x 00000000 7FF00000
@@ -46,6 +50,10 @@
 
 #define KERNEL_STACK_PAGE   2
 #define KERNEL_STACK_SIZE   (KERNEL_STACK_PAGE << PAGE_SHIFT)
+
+// QEMU virt 的 virtio-mmio-bus.0。寄存器页单独映射，不能套用 DRAM 的偏移量。
+#define VIRTIO_DISK_PA      0x10001000
+#define VIRTIO_DISK_VA      0xFFFFFFFF40000000
 
 // only valid in DRAM
 #define VA_PA_OFFSET        0xFFFFFFFF00000000
