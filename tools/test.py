@@ -18,14 +18,14 @@ CASES = (
     "hello", "exit", "badarg", "forktest", "forktree", "yield", "spin", "waitkill",
     "sleep", "sleepkill", "priority", "matrix", "divzero", "faultread",
     "faultreadkernel", "testbss", "filetest", "dirtest", "seektest", "trunctest",
-    "duptest", "unlinktest", "fulltest", "linktest", "symlinktest", "sh",
+    "duptest", "unlinktest", "fulltest", "linktest", "symlinktest", "sh", "persist",
 )
 
 # 对照 RISC-V uCore Lab8 tools/grade.sh 的 default_check，使用本项目的自测标记。
 BOOT = (
     "pmm test succeed!", "test_page() succeed!", "test_swap() succeed!",
     "test_vma_struct() succeed!", "test_page_fault() succeed!", "test_vmm succeed!",
-    "test_phi succeed!",
+    "test_phi succeed!", "iFAT mounted on disk.",
 )
 SHUTDOWN = (
     "all user-mode processes have quit.", "all file systems unmounted.",
@@ -118,6 +118,34 @@ SHELL = (
     ("dirtest", r"dirtest pass\."),
 )
 
+# 额外设计：同一块临时 VirtIO 盘跨三次 QEMU 启动，分别检查卸载同步和提示符前同步。
+# 每轮给出阶段名、是否在提示符处直接停止 QEMU、命令及其完整预期输出。
+PERSIST = (
+    ("创建文件并正常卸载", False, (
+        ("mkdir saved", ""),
+        ("echo first >saved/data", ""),
+        ("ln saved/data hard", ""),
+        ("ln -s data saved/soft", ""),
+        ("cp hello saved/app", ""),
+    )),
+    ("重启读回，修改后在提示符处停止 QEMU", True, (
+        ("cat saved/data hard saved/soft", "first\nfirst\nfirst"),
+        ("readlink saved/soft", "data"),
+        ("ls -l saved/data hard", r"r +2 +1 +6 saved/data\nr +2 +1 +6 hard"),
+        ("saved/app", HELLO),
+        # 合并到一行，避免下一条命令的同步掩盖本次漏写。
+        ("echo second >>hard; mv saved/data saved/moved; rm hard", ""),
+    )),
+    ("再次重启核对追加、改名和删除", False, (
+        ("cat saved/moved", "first\nsecond"),
+        ("ls -l saved/moved", r"r +1 +1 +13 saved/moved"),
+        ("cat saved/data", "cat: cannot open saved/data, error -16"),
+        ("cat hard", "cat: cannot open hard, error -16"),
+        ("readlink saved/soft", "data"),
+        ("cat saved/soft", "cat: cannot open saved/soft, error -16"),
+    )),
+)
+
 
 def copy_sources(build):
     # 包含本地未提交的源码，不带入旧目标文件、启动配置或调试器配置。
@@ -151,8 +179,8 @@ def read_until(proc, log, marker, timeout, stage):
     return data.decode(errors="replace")
 
 
-def run_shell(proc, log, timeout):
-    for i, (command, pattern) in enumerate(SHELL, 1):
+def run_shell(proc, log, timeout, commands):
+    for i, (command, pattern) in enumerate(commands, 1):
         proc.stdin.write((command + "\n").encode())
         proc.stdin.flush()
         reply = read_until(proc, log, b"\n$ ", timeout, command)
@@ -163,8 +191,6 @@ def run_shell(proc, log, timeout):
         if echo != command or not re.fullmatch(pattern, output):
             raise RuntimeError(f"第 {i} 条命令 {command!r} 输出不符，预期匹配 {pattern!r}，"
                                f"实际收到 {reply[:300]!r}")
-    proc.stdin.write(b"\x03")  # Ctrl+C 让 Shell 正常退出，继续等待 init 回收资源。
-    proc.stdin.flush()
 
 
 def require_lines(output, expected):
@@ -174,8 +200,10 @@ def require_lines(output, expected):
             raise RuntimeError(f"缺少输出 {line!r}")
 
 
-def check_boot(name, output):
+def check_boot(name, output, build):
     require_lines(output, BOOT)
+    sectors = (build / "disk.img").stat().st_size // 512
+    require_lines(output, [f"VirtIO disk: {sectors} sectors, flush enabled."])
     for group in ("sem", "cond"):
         require_lines(output, (f"No.{i} g_phi_{group} quit" for i in range(5)))
     match = re.search(rf'^kernel_execve: pid = (\d+), path = "{name}"$', output, re.MULTILINE)
@@ -244,16 +272,7 @@ def check_program(name, pid, output, build):
         require_lines(output, (f"sleep {i} * 100 slices." for i in range(1, 11)))
 
 
-def run_case(name, build, log, timeout):
-    # 和 build-* 使用相同的启动程序和打包模式，在临时目录内增量构建。
-    mode = "all" if name == "sh" else "single"
-    # 同一用例也可能连续运行多次。只清理临时副本的运行盘，每次都从初始镜像启动。
-    (build / "disk.img").unlink(missing_ok=True)
-    result = subprocess.run(["make", "-s", "Garret-OS", f"TEST={name}", f"USER_MODE={mode}",
-                             "DISK_IMAGE=disk.img"],
-                            cwd=build, stdout=log, stderr=subprocess.STDOUT)
-    if result.returncode:
-        raise RuntimeError(f"构建失败（退出码 {result.returncode}）")
+def run_qemu(name, build, log, timeout, commands=SHELL, *, stop_at_prompt=False):
     cmd = ["qemu-system-riscv64", "-machine", "virt", "-nographic", "-monitor", "none",
            "-global", "virtio-mmio.force-legacy=false",
            "-drive", "file=disk.img,if=none,format=raw,id=disk0,cache=writeback,werror=report",
@@ -264,25 +283,58 @@ def run_case(name, build, log, timeout):
         try:
             if name == "sh":
                 boot = read_until(proc, log, b"\n$ ", timeout, "等待 Shell")
-                check_boot(name, boot)
-                run_shell(proc, log, timeout)
+                check_boot(name, boot, build)
+                run_shell(proc, log, timeout, commands)
+                if stop_at_prompt:
+                    # 跳过 Ctrl+C，避免卸载时再次刷盘。
+                    return
+                proc.stdin.write(b"\x03")
+                proc.stdin.flush()
             output = read_until(proc, log, b"Bye Bye!\n", timeout, "等待内核退出")
             if name != "sh":
-                pid = check_boot(name, output)
+                pid = check_boot(name, output, build)
                 check_program(name, pid, output, build)
             require_lines(output, SHUTDOWN)
         finally:
             # 内核输出 Bye Bye! 后仍运行 idle。失败、超时和中断也要回收 QEMU。
-            proc.terminate()
+            if stop_at_prompt:
+                proc.kill()
+            else:
+                proc.terminate()
             try:
                 proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 proc.kill()
 
 
+def run_case(name, build, log, timeout):
+    # 每个用例只准备一次磁盘。persist 的各轮之间不清理、不重新构建。
+    program = "sh" if name == "persist" else name
+    mode = "all" if program == "sh" else "single"
+    (build / "disk.img").unlink(missing_ok=True)
+    result = subprocess.run(["make", "-s", "Garret-OS", f"TEST={program}", f"USER_MODE={mode}",
+                             "DISK_IMAGE=disk.img"],
+                            cwd=build, stdout=log, stderr=subprocess.STDOUT)
+    if result.returncode:
+        raise RuntimeError(f"构建失败（退出码 {result.returncode}）")
+
+    if name != "persist":
+        run_qemu(program, build, log, timeout)
+        return
+
+    for i, (stage, stop_at_prompt, commands) in enumerate(PERSIST, 1):
+        label = f"第 {i} 次启动（{stage}）"
+        log.write(f"\n=== {label} ===\n".encode())
+        try:
+            run_qemu(program, build, log, timeout, commands, stop_at_prompt=stop_at_prompt)
+        except (RuntimeError, OSError) as error:
+            raise RuntimeError(f"{label} {error}") from error
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cases", nargs="*", help="用例名，默认全部运行。sh 包含 Shell 交互回归")
+    parser.add_argument("cases", nargs="*",
+                        help="用例名，默认全部运行。sh 检查 Shell 交互，persist 检查跨重启持久化")
     parser.add_argument("--list", action="store_true", help="列出可选用例")
     parser.add_argument("--timeout", type=int, default=90, help="每次启动、Shell 命令或退出的超时秒数")
     args = parser.parse_args()
