@@ -35,6 +35,7 @@
 #define SYS_SYMLINK         124
 #define SYS_READLINK        125
 #define SYS_MKDIR           126
+#define SYS_RMDIR           127
 #define SYS_GET_DIR_ENTRY   128
 #define SYS_DUP             130
 #define SYS_PIPE            131

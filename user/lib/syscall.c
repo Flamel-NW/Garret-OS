@@ -104,6 +104,10 @@ i32 sys_mkdir(const char* path) {
     return syscall(SYS_MKDIR, (u64) path, 0, 0, 0, 0);
 }
 
+i32 sys_rmdir(const char* path) {
+    return syscall(SYS_RMDIR, (u64) path, 0, 0, 0, 0);
+}
+
 i32 sys_unlink(const char* path) {
     return syscall(SYS_UNLINK, (u64) path, 0, 0, 0, 0);
 }

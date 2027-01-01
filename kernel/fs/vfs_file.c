@@ -56,12 +56,14 @@ i32 close_vfs_file(struct inode* node) {
     return 0;
 }
 
-i32 make_vfs_dir(char* path) {
+static i32 lookup_dir_parent(char* path, struct inode** dir_store, char** name_store) {
     if (!path)
         return -E_INVAL;
 
-    // 目录操作允许末尾斜杠，去掉后仍按原路径解析父目录。
+    // mkdir 和 rmdir 允许末尾斜杠，但都只解析父目录，不跟随末级软链接。
     u64 len = strlen(path);
+    if (len > MAX_FILE_PATH_LEN)
+        return -E_TOO_BIG;
     while (len && path[len - 1] == '/')
         path[--len] = '\0';
 
@@ -70,14 +72,36 @@ i32 make_vfs_dir(char* path) {
     i32 ret = lookup_parent(path, &dir, &name);
     if (ret)
         return ret;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) {
+        dec_inode_ref_count(dir);
+        return -E_INVAL;
+    }
 
-    if (!strcmp(name, ".") || !strcmp(name, ".."))
-        ret = -E_INVAL;
-    else if (!dir->ops->mkdir)
-        ret = -E_UNIMP;
-    else
-        ret = mkdir_inode(dir, name);
+    *dir_store = dir;
+    *name_store = name;
+    return 0;
+}
 
+i32 make_vfs_dir(char* path) {
+    struct inode* dir;
+    char* name;
+    i32 ret = lookup_dir_parent(path, &dir, &name);
+    if (ret)
+        return ret;
+
+    ret = dir->ops->mkdir ? mkdir_inode(dir, name) : -E_UNIMP;
+    dec_inode_ref_count(dir);
+    return ret;
+}
+
+i32 remove_vfs_dir(char* path) {
+    struct inode* dir;
+    char* name;
+    i32 ret = lookup_dir_parent(path, &dir, &name);
+    if (ret)
+        return ret;
+
+    ret = dir->ops->rmdir ? rmdir_inode(dir, name) : -E_UNIMP;
     dec_inode_ref_count(dir);
     return ret;
 }
