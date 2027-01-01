@@ -112,16 +112,22 @@ ifat.img : tools/mkifat.py $(UBINS) $(USER_CONFIG) Makefile
 
 # ifat.img 仅用作初始镜像。全程序模式共用一块持久盘，单程序模式按程序隔离。
 # clean、build-* 和用户 ELF 更新都保留已有卷，避免误删运行时创建的文件。
-$(DISK_IMAGE) : ifat.img
-	@if test -e "$@"; then \
+# 先在同一目录完成复制，再用硬链接创建新卷以免覆盖并发创建的文件。
+# 只有 reset-disk 可以替换已有卷，并为原卷保留编号备份。
+$(DISK_IMAGE) reset-disk : ifat.img
+	@set -e; \
+	if test "$@" != reset-disk && test -e "$@"; then \
 		echo "保留已有磁盘 $@。使用新用户程序可另选 DISK_IMAGE，或执行 make reset-disk 备份并重建。"; \
+		exit 0; \
+	fi; \
+	tmp=$$(mktemp "$(DISK_IMAGE).XXXXXX"); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	cp "$<" "$$tmp"; \
+	if test "$@" = reset-disk; then \
+		mv -vT --backup=numbered "$$tmp" "$(DISK_IMAGE)"; \
 	else \
-		cp -n "$<" "$@"; \
+		ln -T "$$tmp" "$(DISK_IMAGE)"; \
 	fi
-
-# 显式重建当前配置的磁盘，先保留原卷的编号备份。
-reset-disk : ifat.img
-	cp --backup=numbered "$<" "$(DISK_IMAGE)"
 
 qemu : $(TARGET)
 	$(QEMU) $(QEMU_FLAGS) \
