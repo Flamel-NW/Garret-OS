@@ -92,6 +92,10 @@ i32 sys_fsync(i32 fd) {
     return syscall(SYS_FSYNC, fd, 0, 0, 0, 0);
 }
 
+i32 sys_chdir(const char* path) {
+    return syscall(SYS_CHDIR, (u64) path, 0, 0, 0, 0);
+}
+
 i32 sys_getcwd(char* buf, u64 len) {
     return syscall(SYS_GETCWD, (u64) buf, len, 0, 0, 0);
 }

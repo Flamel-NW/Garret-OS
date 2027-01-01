@@ -106,6 +106,11 @@ static i64 sys_fsync(u64 arg[]) {
     return fsync_file(fd);
 }
 
+static i64 sys_chdir(u64 arg[]) {
+    const char* user_path = (const char*) arg[0];
+    return do_path(user_path, change_dir);
+}
+
 static i64 sys_getcwd(u64 arg[]) {
     char* user_buf = (char*) arg[0];
     u64 len = arg[1];
@@ -176,6 +181,7 @@ static i64 (*syscalls[]) (u64 arg[]) = {
     [SYS_SEEK]          = sys_seek,
     [SYS_FSTAT]         = sys_fstat,
     [SYS_FSYNC]         = sys_fsync,
+    [SYS_CHDIR]         = sys_chdir,
     [SYS_GETCWD]        = sys_getcwd,
     [SYS_UNLINK]        = sys_unlink,
     [SYS_LINK]          = sys_link,

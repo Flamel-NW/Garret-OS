@@ -199,6 +199,35 @@ static i32 parse_pipeline(char* line, struct command* cmds, const char** argv) {
     return count;
 }
 
+static i32 run_cd(const struct command* command) {
+    if (command->argc > 2) {
+        putstr("usage: cd [path]\n");
+        return -E_INVAL;
+    }
+
+    // cd 不读写数据，只需按原工作目录打开重定向文件，保留 Shell 的标准描述符。
+    const char* paths[] = { command->input, command->output };
+    for (i32 i = 0; i < 2; i++) {
+        if (!paths[i])
+            continue;
+        i32 fd = sys_open(paths[i], i ? O_WRONLY | O_CREATE | O_TRUNC : O_RDONLY);
+        i32 ret = fd < 0 ? fd : sys_close(fd);
+        if (ret) {
+            putstr("sh: cannot redirect "); putstr(paths[i]);
+            putstr(", error "); put_i64(ret, 10); putch('\n');
+            return ret;
+        }
+    }
+
+    const char* path = command->argc == 2 ? command->argv[1] : "/";
+    i32 ret = sys_chdir(path);
+    if (ret) {
+        putstr("sh: cannot cd "); putstr(path);
+        putstr(", error "); put_i64(ret, 10); putch('\n');
+    }
+    return ret;
+}
+
 static i32 runcmd(const struct command* command, i32 read_fd, i32 write_fd) {
     // 显式重定向优先，尽早释放被覆盖的管道端，让对端能收到 EOF 或断管错误。
     if (command->input && read_fd >= 0)
@@ -240,7 +269,14 @@ static i32 runcmd(const struct command* command, i32 read_fd, i32 write_fd) {
 
     // 参数字符串仍在输入缓冲区中，sys_exec 会在替换地址空间前复制它们。
     const char* path = command->argv[0];
-    i32 ret = sys_exec(path, strlen(path), command->argc, command->argv);
+    u64 len = strlen(path);
+    i32 ret = sys_exec(path, len, command->argc, command->argv);
+    // 镜像中的程序都在启动根。仅当裸命令名在当前目录未找到时再试根目录。
+    if (ret == -E_NOENT && len <= MAX_FILE_NAME_LEN && !strchr(path, '/') && !strchr(path, ':')) {
+        char root_path[MAX_FILE_NAME_LEN + 2] = "/";
+        strcpy(root_path + 1, path);
+        ret = sys_exec(root_path, len + 1, command->argc, command->argv);
+    }
     if (saved_stdout >= 0)
         move_fd(saved_stdout, FD_STDOUT);
     if (ret == -E_INVAL_ELF) {
@@ -302,6 +338,12 @@ static i32 run_pipeline(const struct command* cmds, i32 count, bool is_output_fi
     i32 started = 0;
     i32 read_fd = -1;
     while (started < count) {
+        // 只有独立的 cd 改变 Shell 本身的工作目录。管道中的 cd 随子进程退出。
+        bool is_cd = !strcmp(cmds[started].argv[0], "cd");
+        if (is_cd && count == 1) {
+            run_cd(&cmds[started]);
+            return 0;
+        }
         i32 fds[2] = { -1, -1 };
         if (started + 1 < count) {
             i32 ret = sys_pipe(fds);
@@ -328,6 +370,8 @@ static i32 run_pipeline(const struct command* cmds, i32 count, bool is_output_fi
                 if (ret)
                     sys_exit(ret);
             }
+            if (is_cd)
+                sys_exit(run_cd(&cmds[started]));
             sys_exit(runcmd(&cmds[started], read_fd, fds[1]));
         }
 

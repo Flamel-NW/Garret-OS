@@ -28,6 +28,7 @@
 #define SYS_SEEK            104
 #define SYS_FSTAT           110
 #define SYS_FSYNC           111
+#define SYS_CHDIR           120
 #define SYS_GETCWD          121
 #define SYS_UNLINK          122
 #define SYS_LINK            123
