@@ -1,0 +1,265 @@
+"""在临时副本中构建 Garret-OS，逐个启动 QEMU 并检查串口输出。"""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+LOG_DIR = ROOT / ".cache" / "test"
+CASES = (
+    "hello", "exit", "badarg", "forktest", "forktree", "yield", "spin", "waitkill",
+    "sleep", "sleepkill", "priority", "matrix", "divzero", "faultread",
+    "faultreadkernel", "testbss", "filetest", "dirtest", "seektest", "trunctest",
+    "duptest", "unlinktest", "fulltest", "linktest", "symlinktest", "sh",
+)
+
+# 对照 RISC-V uCore Lab8 tools/grade.sh 的 default_check，使用本项目的自测标记。
+BOOT = (
+    "pmm test succeed!", "test_page() succeed!", "test_swap() succeed!",
+    "test_vma_struct() succeed!", "test_page_fault() succeed!", "test_vmm succeed!",
+    "test_phi succeed!",
+)
+SHUTDOWN = (
+    "all user-mode processes have quit.", "all file systems unmounted.",
+    "init check memory pass.", "Bye Bye!",
+)
+
+# README 的 Shell 示例。匹配去掉命令回显和提示符后的完整输出，空串表示静默成功。
+HELLO = r"Hello world!\.\nI am process \d+\.\nhello pass\."
+SHELL = (
+    ("mkdir work work/src", ""),
+    ("cd work/src", ""),
+    ("pwd", "disk:/work/src"),
+    ("ls -al", r"d +2 +1 +520 \.\nd +3 +1 +780 \.\."),
+    ("hello", HELLO),
+    ("rmdir /work/src", "rmdir: cannot remove /work/src, error -15"),
+    ("cd ..", ""),
+    ("pwd", "disk:/work"),
+    ("cd", ""),
+    ("pwd", "disk:/"),
+    ("rmdir work", "rmdir: cannot remove work, error -24"),
+    ("rmdir work/src work", ""),
+    ("ls -al", r"d +2 +\d+ +\d+ \.\nd +2 +\d+ +\d+ \.\.(?:\nr +1 +\d+ +\d+ \S+)+"),
+    ("ln hello alias", ""),
+    ("ln -s alias hi", ""),
+    ("readlink hi", "alias"),
+    ("ls -l hello alias hi", r"r +2 +(\d+) +(\d+) hello\nr +2 +\1 +\2 alias\nl +1 +1 +5 hi -> alias"),
+    ("hi", HELLO),
+    ('ls hello > "my commands"', ""),
+    ('"my commands" > invalid-out', "sh: invalid executable my commands"),
+    ("ls -l invalid-out", r"r +1 +0 +0 invalid-out"),
+    ('sh "my commands"', HELLO),
+    ('sh < "my commands"', HELLO),
+    ("ls hello | sh", HELLO),
+    ('ln -s "ls hello" step; readlink step | sh | sh', HELLO),
+    ("dirtest", r"dirtest pass\."),
+)
+
+
+def copy_sources(build):
+    # 包含本地未提交的源码，不带入旧目标文件、启动配置或调试器配置。
+    for name in ("Makefile", "kernel.ld"):
+        shutil.copy2(ROOT / name, build / name)
+    for name in ("kernel", "lib", "user", "tools"):
+        shutil.copytree(ROOT / name, build / name,
+                        ignore=shutil.ignore_patterns("*.o", "*.d", "*.out", "__pycache__"))
+
+
+def read_until(proc, log, marker, timeout, stage):
+    # Shell 的提示符没有换行，按字节读取。持续输出也不能延长超时。
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    while marker not in data:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
+            raise RuntimeError(f"{stage} 超时（{timeout} 秒）")
+        chunk = os.read(proc.stdout.fileno(), 8192)
+        if not chunk:
+            raise RuntimeError(f"{stage} 期间 QEMU 提前退出")
+        log.write(chunk)
+        data.extend(chunk.replace(b"\r", b""))
+        # panic 分多次写串口，等文件位置和下一行原因都写入日志再结束。
+        if b"panic at file:" in data or b"assertion failed:" in data:
+            error = re.search(rb"(?:\w+ panic at file: [^\n]*\n|assertion failed: )[^\n]*\n", data)
+            if error:
+                raise RuntimeError(f"{stage} 期间发生 {error[0].decode(errors='replace').strip()}")
+        if len(data) > 1024 * 1024:
+            raise RuntimeError(f"{stage} 串口输出超过 1 MiB")
+    return data.decode(errors="replace")
+
+
+def run_shell(proc, log, timeout):
+    for command, pattern in SHELL:
+        proc.stdin.write((command + "\n").encode())
+        proc.stdin.flush()
+        reply = read_until(proc, log, b"\n$ ", timeout, command)
+        echo, _, output = reply.removesuffix("$ ").partition("\n")
+        if echo != command or not re.fullmatch(pattern, output.removesuffix("\n")):
+            raise RuntimeError(f"命令 {command!r} 输出不符，实际收到 {reply[:300]!r}")
+    proc.stdin.write(b"\x03")  # Ctrl+C 让 Shell 正常退出，继续等待 init 回收资源。
+    proc.stdin.flush()
+
+
+def require_lines(output, expected):
+    lines = set(output.splitlines())
+    for line in expected:
+        if line not in lines:
+            raise RuntimeError(f"缺少输出 {line!r}")
+
+
+def check_boot(name, output):
+    require_lines(output, BOOT)
+    for group in ("sem", "cond"):
+        require_lines(output, (f"No.{i} g_phi_{group} quit" for i in range(5)))
+    match = re.search(rf'^kernel_execve: pid = (\d+), path = "{name}"$', output, re.MULTILINE)
+    if not match:
+        raise RuntimeError(f"未启动指定程序 {name}")
+    return match[1]
+
+
+def check_program(name, pid, output, build):
+    # testbss 在越界写之前就打印 pass，必须再核对内核报告的异常类型和地址。
+    faults = {"faultread": ("D", 0), "faultreadkernel": ("D", 0xFAC00000)}
+    if name == "testbss":
+        require_lines(output, ["Making sure bss works right...",
+                               "Yes, good.  Now doing a wild write off the end...", "testbss pass."])
+        symbols = subprocess.check_output(
+            ["riscv64-unknown-elf-nm", "-P", "-S", "user/testbss.out"], cwd=build, text=True)
+        array = re.search(r"^bigarray \w (\w+) (\w+)$", symbols, re.MULTILINE)
+        if not array:
+            raise RuntimeError("找不到 testbss 的 bigarray 符号")
+        addr, size = (int(field, 16) for field in array.groups())
+        faults[name] = ("F", addr + size + 1024 * 4)
+
+    killed = [line for line in output.splitlines() if "killed by kernel." in line]
+    if name in faults:
+        cause, addr = faults[name]
+        expected = (rf"pid = {pid}, scause = 0x{cause}, stval = 0x{addr:X}, "
+                    r"sepc = 0x[0-9A-F]+, errno = -3, killed by kernel\.")
+        if len(killed) != 1 or not re.fullmatch(expected, killed[0]):
+            raise RuntimeError(f"预期访存异常 scause=0x{cause}, stval=0x{addr:X}，实际为 {killed}")
+        return
+    if killed:
+        raise RuntimeError(killed[0])
+
+    if name == "waitkill":
+        require_lines(output, ["wait child 1.", "child 1.", "child 2.",
+                               "waitkill parent pass.", "waitkill child1 pass."])
+        return
+
+    require_lines(output, [f"{name} pass."])
+    if name == "hello":
+        require_lines(output, ["Hello world!.", f"I am process {pid}."])
+    elif name == "yield":
+        require_lines(output, [f"Hello, I am process {pid}.", f"All done in process {pid}."])
+        require_lines(output, (f"Back in process {pid}, iteration {i}." for i in range(5)))
+    elif name == "badarg":
+        require_lines(output, ["fork ok."])
+    elif name == "exit":
+        child = re.search(r"^I am parent, fork a child pid (\d+)$", output, re.MULTILINE)
+        if not child:
+            raise RuntimeError("缺少子进程号")
+        require_lines(output, ["I am the child.", f"waitpid {child[1]} ok."])
+    elif name == "spin":
+        require_lines(output, ["I am the child. spinning ...", "sys_kill returns 0", "wait returns 0"])
+    elif name == "divzero":
+        require_lines(output, ["value is -1 (should be -1 in RISC-V)."])
+    elif name == "forktest":
+        require_lines(output, (f"I am child {i}" for i in range(32)))
+    elif name == "forktree":
+        # 与 Lab8 一样检查整棵树，进程号和子进程调度顺序不固定。
+        paths = re.findall(r"^PID = \d+: I am '([01]*)'$", output, re.MULTILINE)
+        if sorted(paths) != sorted(bin(i)[3:] for i in range(1, 32)):
+            raise RuntimeError("forktree 未生成完整的四层子进程树")
+    elif name == "priority":
+        require_lines(output, ["stride sched correct result: 1 2 3 4 5"])
+    elif name == "sleep":
+        require_lines(output, (f"sleep {i} * 100 slices." for i in range(1, 11)))
+
+
+def run_case(name, build, log, timeout):
+    # 和 build-* 使用相同的启动程序和打包模式，在临时目录内增量构建。
+    mode = "all" if name == "sh" else "single"
+    result = subprocess.run(["make", "-s", "Garret-OS", f"TEST={name}", f"USER_MODE={mode}"],
+                            cwd=build, stdout=log, stderr=subprocess.STDOUT)
+    if result.returncode:
+        raise RuntimeError(f"构建失败（退出码 {result.returncode}）")
+    cmd = ["qemu-system-riscv64", "-machine", "virt", "-nographic", "-monitor", "none",
+           "-kernel", "Garret-OS"]
+    with subprocess.Popen(cmd, cwd=build, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as proc:
+        try:
+            if name == "sh":
+                boot = read_until(proc, log, b"\n$ ", timeout, "等待 Shell")
+                check_boot(name, boot)
+                run_shell(proc, log, timeout)
+            output = read_until(proc, log, b"Bye Bye!\n", timeout, "等待内核退出")
+            if name != "sh":
+                pid = check_boot(name, output)
+                check_program(name, pid, output, build)
+            require_lines(output, SHUTDOWN)
+        finally:
+            # 内核输出 Bye Bye! 后仍运行 idle。失败、超时和中断也要回收 QEMU。
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cases", nargs="*", help="用例名，默认全部运行。sh 包含 Shell 交互回归")
+    parser.add_argument("--list", action="store_true", help="列出可选用例")
+    parser.add_argument("--timeout", type=int, default=90, help="每次启动、Shell 命令或退出的超时秒数")
+    args = parser.parse_args()
+    if args.list:
+        print(" ".join(CASES))
+        return 0
+    if args.timeout <= 0:
+        parser.error("--timeout 必须为正数")
+    cases = args.cases or CASES
+    for name in cases:
+        if name not in CASES:
+            parser.error(f"未知用例 {name}，用 --list 查看可选用例")
+
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    print(f"日志目录 {LOG_DIR}")
+    failed = []
+    with TemporaryDirectory(prefix="garret-test-") as tmp:
+        build = Path(tmp)
+        copy_sources(build)
+        for i, name in enumerate(cases, 1):
+            start = time.monotonic()
+            path = LOG_DIR / f"{name}.log"
+            print(f"[{i}/{len(cases)}] {name} ... ", end="", flush=True)
+            try:
+                with path.open("wb", buffering=0) as log:
+                    run_case(name, build, log, args.timeout)
+            except (RuntimeError, subprocess.CalledProcessError, BrokenPipeError) as error:
+                failed.append(name)
+                print(f"FAIL  {error}，详见 {path}")
+            else:
+                print(f"PASS  {time.monotonic() - start:.1f}s")
+    print(f"通过 {len(cases) - len(failed)}/{len(cases)}")
+    if failed:
+        print("失败用例 " + " ".join(failed))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except OSError as error:
+        sys.exit(str(error))

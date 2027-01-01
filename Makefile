@@ -61,7 +61,7 @@ CONFIG := $(BOOT) $(USER_MODE) $(UBINS)
 CHECK_BOOT = $(if $(and $(filter 1,$(words $(BOOT))),$(filter $(UPROGS),$(BOOT))),,\
                   $(error Invalid user program: $(BOOT)))
 
-.PHONY: clean qemu debug user-programs
+.PHONY: clean qemu debug test user-programs
 
 # build-sh 和 build-all 打包全部用户程序，其他 build-* 只打包指定程序。
 build-all: TEST := hello
@@ -107,6 +107,10 @@ $(IFAT_IMAGE) : tools/mkifat.py $(UBINS) $(USER_CONFIG) Makefile
 qemu : $(TARGET)
 	$(QEMU) $(QEMU_FLAGS) \
 		-kernel $(TARGET)
+
+# make test 默认跑全部用例，只有显式传入 TEST 时才选择单个用例。
+test:
+	$(PYTHON) tools/test.py $(if $(filter command line,$(origin TEST)),"$$TEST")
 
 debug : $(TARGET)
 	$(QEMU) $(QEMU_FLAGS) $(QEMU_DEBUG_FLAGS) \

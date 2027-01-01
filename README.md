@@ -22,6 +22,21 @@ Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考
 - **调试**　在一个终端执行 `make debug`，另一个终端执行 `gdb-multiarch Garret-OS`，在 GDB 中依次执行 `target remote :1234` 和 `continue`。使用 VS Code 和 CodeLLDB 时，可参考 [launch.json](.vscode/launch.json) 和 [tasks.json](.vscode/tasks.json)。
 - **文件保存**　`disk:` 是内存盘。重启 QEMU 会重新加载内核中打包的初始镜像，运行时创建的文件、目录和链接不会写回宿主机。
 
+## 自动化测试
+
+在仓库根目录执行 `make test` 即可运行全部 26 个用例，无需预先构建镜像。脚本为 25 个用户程序分别启动 QEMU，再启动一次交互式 Shell，按顺序执行[下方示例](#shell-使用)。每次启动都检查内存自测和两组哲学家同步测试，结束时核对文件系统卸载和内存回收。
+
+| 命令 | 用途 |
+| --- | --- |
+| `make test TEST=dirtest` | 单独运行目录测试 |
+| `make test TEST=sh` | 检查目录、链接、脚本、重定向和管道，最后在 Shell 中运行 `dirtest` |
+| `python3 tools/test.py --list` | 列出可选用例 |
+| `python3 tools/test.py --timeout 120 dirtest sh` | 按指定顺序运行两个用例，将每次等待串口输出的超时上限调至 120 秒 |
+
+[测试脚本](tools/test.py) 需要 Python 3.9 或更高版本，仅使用标准库。它将当前源码（含未提交的修改）复制到临时目录中构建，保留工作区的编译产物、启动配置和 `.vscode/launch.json`。独立程序从启动到退出默认限时 90 秒。Shell 启动、每条命令和退出分别计时。
+
+构建和串口输出保存在 `.cache/test/<用例名>.log`，重跑会覆盖同名日志。构建失败、超时、panic 或输出不符时，脚本报告失败并继续运行后续用例。全部通过时退出码为 0，有失败时返回非零值。文件系统用例和专项检查的范围见 [iFAT 回归验证](iFAT.md#66-自动化回归)。
+
 ## Shell 使用
 
 以下示例可在全新启动的 `build-sh` 镜像中按顺序执行。初始工作目录是 `disk:/`，镜像中的用户程序都放在这里。
@@ -88,7 +103,7 @@ Shell 在调用 `exec` 前设置重定向。若[加载程序失败](iFAT.md#1-�
 - **优先级**　`sys_set_priority` 接收 64 位无符号值。内核将 0 调整为 1，将超过 [BIG_STRIDE](kernel/proc/stride_scheduler.h) 的值限制为 2³⁰。调度器选择 `stride` 最小的进程，每次将其 `stride` 增加 `BIG_STRIDE / priority`，步长至少为 1。优先级越高，步长越小，进程通常能获得更多 CPU 时间。
 - **时间单位**　[sys_gettime](user/lib/syscall.h) 返回 64 位毫秒数，每个时钟滴答计 10 毫秒。`sys_sleep` 的参数和[定时器](kernel/proc/schedule.h)的剩余时间均为 64 位滴答数。因此 `sys_sleep(100)` 约休眠 1 秒，实际恢复执行的时间还取决于调度。若终止请求已唤醒休眠进程，[run_timers](kernel/proc/schedule.c) 在定时器到期时只移除该定时器，避免重复唤醒。
 
-运行 [priority](user/priority.c) 时，除了 `priority pass.`，还应查看五个子进程的工作量比例。程序检查每个子进程的结果是否为正，并打印取整后的比例。提交 `75de5c1` 的 QEMU 回归中，实测比例为 1∶2∶3∶4∶5。[sleep](user/sleep.c) 连续休眠 10 次，每次 100 个滴答，实测共 10000 毫秒。
+[priority](user/priority.c) 检查五个子进程是否都已回收且结果为正，并打印取整后的工作量比例。`make test TEST=priority` 还要求比例为 1∶2∶3∶4∶5。[sleep](user/sleep.c) 连续休眠 10 次，每次 100 个滴答。脚本核对 10 次休眠的输出，实际耗时可在 `.cache/test/sleep.log` 中查看，本次 QEMU 回归实测为 10000 毫秒。
 
 ## 内存管理
 

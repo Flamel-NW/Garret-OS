@@ -204,6 +204,8 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 ## 6. 回归验证
 
+在仓库根目录执行 `make test` 可运行全部自动化用例。只验证 iFAT 和 Shell 时，可按[第 6.6 节](#66-自动化回归)选择用例。需要 GDB、定制镜像或设备故障注入的专项检查仍需单独执行。
+
 [第 6.5 节](#65-多级目录回归)记录多级目录的验证结果和复现方法。[第 6.4 节](#64-程序加载与文件操作回归)保留 `75de5c1` 的回归结果。第 6.1、6.2 节以 `4a901a0` 为基线，包含后续的追加写入、跨页互斥和目录写入错误码修正。初版测试环境为 RV64、GCC 14.2、QEMU 10.2.1 和 GDB 17.1。构建与运行均在独立副本中完成。
 
 ### 6.1 仓库内的用户程序
@@ -218,7 +220,7 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 | [duptest](user/duptest.c)、[unlinktest](user/unlinktest.c) | 权限和偏移复制、槽位复用、删除后的访问及同名重建 |
 | [fulltest](user/fulltest.c) | 空间耗尽、短写、失败时保留偏移、归还未使用的新块 |
 
-复现单个用例时，在仓库根目录执行 `make build-filetest`，再执行 `make qemu`，预期依次看到 `filetest pass.` 和上述两条内核输出。其他用例替换目标名即可。调试时使用 `make debug`。`build-*` 会清理编译产物并改写 `.vscode/launch.json` 中的用户程序路径。
+单独验证文件读写可执行 `make test TEST=filetest`，在 `.cache/test/filetest.log` 中查看 `filetest pass.` 和上述两条内核输出。手动复现时执行 `make build-filetest`，再执行 `make qemu` 或 `make debug`。`build-*` 会清理编译产物并改写 `.vscode/launch.json` 中的用户程序路径。
 
 ### 6.2 专项验证
 
@@ -273,6 +275,20 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 | 跨块创建失败 | 父目录长 3900 字节且卷内只剩一个空闲块时，新目录用掉最后一块，父目录无法扩展。创建返回 `-E_NO_SPACE`，父目录长度和链接数保持不变，归还的块可用于其他目录。清理后 inode 表和 FAT 与初始镜像逐字节一致 |
 | GDB 注入删除失败 | 分别在跨块覆盖的第二次写入和随后截短父目录时模拟设备写入失败。两次均保留原名称和末项。卸载后导出内存盘，将该镜像重新链接到内核再启动，挂载校验通过，两个目录都可访问 |
 
+### 6.6 自动化回归
+
+以 `af1e56c` 的内核和用户程序为基线，[测试脚本](tools/test.py) 在 QEMU 上完成了全部回归，**26/26 通过**。其中 25 个用例各自只打包一个启动程序，`sh` 用例打包全部 32 个用户程序。每个用例从初始镜像启动，前一个用例创建的文件和目录不会带入下一个用例。
+
+单独复查文件操作、目录、链接和 Shell 时，执行 `python3 tools/test.py filetest dirtest seektest trunctest duptest unlinktest fulltest linktest symlinktest sh`，实测 10/10 通过。用例选择、超时和日志说明见 [README](README.md#自动化测试)。
+
+| 用例 | 脚本核对的内容 |
+| --- | --- |
+| 9 个文件系统程序 | 每个程序独立启动，检查启动路径和各自的通过标记。文件操作的断言见[第 6.1 节](#61-仓库内的用户程序)，链接检查见[第 6.3 节](#63-链接与-shell-回归) |
+| `sh` | 在同一会话中按顺序核对 [README 的 22 条命令](README.md#shell-使用)。另用两次 `pwd` 检查返回父目录和根目录，用 `ls -l invalid-out` 确认加载失败后输出文件长度为 0，最后运行 `dirtest` |
+| 每次退出 | 核对所有用户进程结束、`all file systems unmounted.`、`init check memory pass.` 和 `Bye Bye!`。即使程序已经打印通过标记，随后发生 panic 也会判为失败 |
+
+完整回归还单独运行三个预期触发访存异常的程序。脚本核对故障进程号、异常类型和地址。`faultread` 与 `faultreadkernel` 分别读取 `0x0` 和 `0xFAC00000`。[testbss](user/testbss.c) 在越界写之前就打印 `testbss pass.`，脚本通过 `riscv64-unknown-elf-nm` 读取本次构建的 `bigarray` 地址和大小，确认写入异常发生在数组末尾之后 4096 字节处。
+
 ## 7. 设计来源与取舍
 
 - **参考实现**　借鉴 [File-System 的 grow_inode](https://github.com/Flamel-NW/File-System/blob/752ca72ac84777ff2e245d1f94ac4f4b3aa7a201/starter-code/inode.c#L69) 用首块和后继数组组织文件的思路、[FAT 规范第 4.3 节](https://www.scs.stanford.edu/~zyedidia/docs/_other/fat.pdf#page=20) 用零值识别空闲项的约定，以及 [xv6 的 ialloc](https://github.com/mit-pdos/xv6-riscv/blob/riscv/kernel/fs.c#L201) 通过类型字段识别空闲 inode 的方法。
@@ -280,3 +296,5 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 - **额外设计**　iFAT v1 自行定义磁盘布局、保留值和定长目录项，镜像与 FAT32、uCore SFS 均不兼容。固定大小的 inode 表简化了分配和挂载校验。卷锁保护共享元数据，独立的 inode 写锁使一次系统调用中的多段写入保持连续。
 
 多级目录沿用 [uCore Lab8 的 vfs_chdir](https://github.com/Liurunda/riscv64-ucore/blob/lab8/lab8/kern/fs/vfs/vfspath.c#L91) 先查找路径再切换工作目录的思路。创建流程参考 [xv6 的 create](https://github.com/mit-pdos/xv6-riscv/blob/f5b93ef12f7159f74f80f94729ee4faabe42c360/kernel/sysfile.c#L246)，按 iFAT 的规则将 `.` 计入链接数。目录测试改写自 xv6 的 [subdir](https://github.com/mit-pdos/xv6-riscv/blob/f5b93ef12f7159f74f80f94729ee4faabe42c360/user/usertests.c#L1523) 和 [rmdot](https://github.com/mit-pdos/xv6-riscv/blob/f5b93ef12f7159f74f80f94729ee4faabe42c360/user/usertests.c#L1828)，分别使用 `sys_unlink` 删除文件名、`sys_rmdir` 删除空目录，并检查 Garret-OS 的具体错误码。
+
+自动化测试参考 [uCore Lab8 的 grade.sh](https://github.com/Liurunda/riscv64-ucore/blob/lab8/lab8/tools/grade.sh) 逐个启动 QEMU、设置超时和匹配输出的思路，按 Garret-OS 的启动日志、用户程序和异常信息改写判定条件。临时目录构建和逐条核对 Shell 交互是本项目的额外设计。
