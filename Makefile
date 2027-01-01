@@ -58,7 +58,13 @@ else
 UBINS := user/$(BOOT).out
 DISK_IMAGE ?= disk-$(BOOT).img
 endif
-ifeq ($(abspath $(DISK_IMAGE)),$(abspath ifat.img))
+# 即使 ifat.img 尚未生成，也要识别指向它的软链接和目录别名。
+DISK_PATH := $(shell realpath -m -- "$(DISK_IMAGE)")
+IFAT_PATH := $(shell realpath -m -- ifat.img)
+ifeq ($(and $(DISK_PATH),$(IFAT_PATH)),)
+$(error 无法解析 DISK_IMAGE 或 ifat.img 的路径)
+endif
+ifeq ($(DISK_PATH),$(IFAT_PATH))
 $(error ifat.img 是构建时生成的初始镜像，请为 DISK_IMAGE 选择其他路径)
 endif
 QEMU_FLAGS += -drive file=$(DISK_IMAGE),if=none,format=raw,id=disk0,cache=writeback,werror=report
@@ -70,12 +76,13 @@ CHECK_BOOT = $(if $(and $(filter 1,$(words $(BOOT))),$(filter $(UPROGS),$(BOOT))
 .PHONY: clean qemu debug test user-programs reset-disk
 
 # build-sh 和 build-all 打包全部用户程序，其他 build-* 只打包指定程序。
+# clean 也按新配置检查持久盘，避免切换模式时先删除被引用的初始镜像。
 build-all: TEST := hello
 build-%: BOOT = $(if $(filter all,$*),$(TEST),$*)
 build-%: USER_MODE = $(if $(filter sh all,$*),all,single)
 build-%:
 	$(CHECK_BOOT)
-	$(V)$(MAKE) clean
+	$(V)$(MAKE) clean TEST=$(BOOT) USER_MODE=$(USER_MODE)
 	$(V)$(MAKE) $(TARGET) TEST=$(BOOT) USER_MODE=$(USER_MODE)
 	$(V)sed -i -E "s#target modules add user/[^\" ]+\\.out#target modules add user/$(BOOT).out#g" .vscode/launch.json
 	$(V)sed -i -E "s#target modules load --file user/[^\" ]+\\.out --slide 0x0#target modules load --file user/$(BOOT).out --slide 0x0#g" .vscode/launch.json
