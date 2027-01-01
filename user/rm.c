@@ -1,13 +1,12 @@
 #include "errno.h"
 #include "file.h"
-#include "stdio.h"
 #include "syscall.h"
 
 i32 main(i32 argc, char* argv[]) {
     bool force = false;
     i32 first = get_options(argc, argv, "f", &force);
     if (first < 0 || (first >= argc && !force)) {
-        putstr("usage: rm [-f] [--] path ...\n");
+        puterr("usage: rm [-f] [--] path ...\n");
         return -E_INVAL;
     }
 

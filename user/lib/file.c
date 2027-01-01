@@ -148,17 +148,32 @@ i32 write_output(const char* command, const void* buf, u64 len) {
 }
 
 // exec 只保留标准输入和输出。诊断直接写终端，避免混入管道或重定向文件。
-i32 report_file_error(const char* message, const char* path, i32 ret) {
+void write_error(const char* const parts[], i32 ret) {
     i32 fd = sys_open("stdout:", O_WRONLY);
-    if (fd >= 0) {
+    if (fd < 0)
+        return;
+    while (*parts) {
+        if (write_all(fd, *parts, strlen(*parts)))
+            break;
+        parts++;
+    }
+    if (!*parts && ret) {
         char code[16];
         i32toa(ret, 10, code, sizeof(code));
-        const char* parts[] = { message, path, ", error ", code, "\n" };
-        for (u64 i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
-            if (write_all(fd, parts[i], strlen(parts[i])))
-                break;
-        }
-        sys_close(fd);
+        if (!write_all(fd, ", error ", sizeof(", error ") - 1) &&
+                !write_all(fd, code, strlen(code)))
+            write_all(fd, "\n", 1);
     }
+    sys_close(fd);
+}
+
+void puterr(const char* message) {
+    const char* parts[] = { message, NULL };
+    write_error(parts, 0);
+}
+
+i32 report_file_error(const char* message, const char* path, i32 ret) {
+    const char* parts[] = { message, path, NULL };
+    write_error(parts, ret);
     return ret;
 }

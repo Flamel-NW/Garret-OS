@@ -1,6 +1,5 @@
 #include "errno.h"
 #include "file.h"
-#include "stdio.h"
 #include "string.h"
 
 static const struct {
@@ -29,7 +28,7 @@ static const struct {
 
 i32 main(i32 argc, char* argv[]) {
     if (argc > 2) {
-        putstr("usage: help [command]\n");
+        puterr("usage: help [command]\n");
         return -E_INVAL;
     }
     for (u64 i = 0; i < sizeof(g_commands) / sizeof(g_commands[0]); i++) {
@@ -41,7 +40,7 @@ i32 main(i32 argc, char* argv[]) {
             return ret;
     }
     if (argc == 2) {
-        putstr("help: unknown command\n");
+        puterr("help: unknown command\n");
         return -E_NOENT;
     }
     const char notes[] =

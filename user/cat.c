@@ -1,11 +1,10 @@
 #include "errno.h"
 #include "file.h"
-#include "stdio.h"
 
 i32 main(i32 argc, char* argv[]) {
     i32 first = get_options(argc, argv, "", NULL);
     if (first < 0) {
-        putstr("usage: cat [--] [file ...]\n");
+        puterr("usage: cat [--] [file ...]\n");
         return -E_INVAL;
     }
     i32 result = 0;

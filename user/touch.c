@@ -1,6 +1,5 @@
 #include "errno.h"
 #include "file.h"
-#include "stdio.h"
 #include "syscall.h"
 #include "unistd.h"
 
@@ -8,7 +7,7 @@ i32 main(i32 argc, char* argv[]) {
     bool no_create = false;
     i32 first = get_options(argc, argv, "c", &no_create);
     if (first < 0 || first >= argc) {
-        putstr("usage: touch [-c] [--] path ...\n");
+        puterr("usage: touch [-c] [--] path ...\n");
         return -E_INVAL;
     }
 

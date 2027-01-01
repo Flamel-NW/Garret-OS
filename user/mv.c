@@ -1,7 +1,6 @@
 #include "errno.h"
 #include "file.h"
 #include "stat.h"
-#include "stdio.h"
 #include "string.h"
 #include "syscall.h"
 #include "unistd.h"
@@ -32,7 +31,7 @@ static i32 check_source(char* path) {
 i32 main(i32 argc, char* argv[]) {
     i32 first = get_options(argc, argv, "", NULL);
     if (first < 0 || argc - first < 2) {
-        putstr("usage: mv [--] source ... target\n");
+        puterr("usage: mv [--] source ... target\n");
         return -E_INVAL;
     }
 

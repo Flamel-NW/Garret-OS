@@ -1,4 +1,5 @@
 #include "errno.h"
+#include "file.h"
 #include "stat.h"
 #include "stdio.h"
 #include "string.h"
@@ -221,7 +222,7 @@ static i32 parse_pipeline(char* line, struct command* cmds, const char** argv) {
 
 static i32 run_cd(const struct command* command) {
     if (command->argc > 2) {
-        putstr("usage: cd [path]\n");
+        puterr("usage: cd [path]\n");
         return -E_INVAL;
     }
 
@@ -232,20 +233,13 @@ static i32 run_cd(const struct command* command) {
             continue;
         i32 fd = sys_open(paths[i], i ? command->output_flags : O_RDONLY);
         i32 ret = fd < 0 ? fd : sys_close(fd);
-        if (ret) {
-            putstr("sh: cannot redirect "); putstr(paths[i]);
-            putstr(", error "); put_i64(ret, 10); putch('\n');
-            return ret;
-        }
+        if (ret)
+            return report_file_error("sh: cannot redirect ", paths[i], ret);
     }
 
     const char* path = command->argc == 2 ? command->argv[1] : "/";
     i32 ret = sys_chdir(path);
-    if (ret) {
-        putstr("sh: cannot cd "); putstr(path);
-        putstr(", error "); put_i64(ret, 10); putch('\n');
-    }
-    return ret;
+    return ret ? report_file_error("sh: cannot cd ", path, ret) : 0;
 }
 
 static i32 runcmd(const struct command* command, i32 read_fd, i32 write_fd) {
@@ -458,10 +452,8 @@ static i32 open_script(const char* path, bool* interactive, u64* remaining) {
 
     i32 fd = path ? sys_open(path, O_RDONLY) : sys_dup(FD_STDIN, FD_AUTO);
     if (fd < 0) {
-        if (path) {
-            putstr("sh: cannot redirect "); putstr(path);
-            putstr(", error "); put_i64(fd, 10); putch('\n');
-        }
+        if (path)
+            report_file_error("sh: cannot redirect ", path, fd);
         return fd;
     }
     ret = sys_fstat(fd, &stat);
@@ -470,7 +462,7 @@ static i32 open_script(const char* path, bool* interactive, u64* remaining) {
         return ret;
     }
     if ((stat.st_mode & S_IFMT) == S_IFDIR) {
-        putstr("sh: input is a directory\n");
+        puterr("sh: input is a directory\n");
         sys_close(fd);
         return -E_IS_DIR;
     }
@@ -497,7 +489,7 @@ static i32 open_script(const char* path, bool* interactive, u64* remaining) {
 
 i32 main(i32 argc, char* argv[]) {
     if (argc > 2) {
-        putstr("usage: sh [command-file]\n");
+        puterr("usage: sh [command-file]\n");
         return -E_INVAL;
     }
     bool interactive;

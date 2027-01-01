@@ -2,7 +2,6 @@
 #include "errno.h"
 #include "file.h"
 #include "stat.h"
-#include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
 #include "syscall.h"
@@ -31,21 +30,15 @@ static char file_type(u32 mode) {
     }
 }
 
-static i32 report_error(const char* path, i32 ret) {
-    putstr("ls: cannot access "); putstr(path);
-    putstr(", error "); put_i64(ret, 10); putch('\n');
-    return ret;
-}
-
 // 保留末级软链接，悬空链接和循环链接也能列出。路径末尾的斜杠由 VFS 处理。
 static i32 open_path(const char* path, struct stat* stat) {
     i32 fd = sys_open(path, O_RDONLY | O_NOFOLLOW);
     if (fd < 0)
-        return report_error(path, fd);
+        return report_file_error("ls: cannot access ", path, fd);
     i32 ret = sys_fstat(fd, stat);
     if (ret) {
         sys_close(fd);
-        return report_error(path, ret);
+        return report_file_error("ls: cannot access ", path, ret);
     }
     return fd;
 }
@@ -90,7 +83,7 @@ static i32 print_entry(const char* name, i32 fd, const struct stat* stat) {
         p += sizeof(arrow) - 1;
         i32 ret = sys_read(fd, p, MAX_FILE_PATH_LEN);
         if (ret < 0 || (u64) ret != stat->st_size)
-            return report_error(name, ret < 0 ? ret : -E_UNSPECIFIED);
+            return report_file_error("ls: cannot access ", name, ret < 0 ? ret : -E_UNSPECIFIED);
         p += ret;
     }
     return write_line(p);
@@ -123,7 +116,7 @@ static i32 list_dir(i32 fd, const char* path, const struct ls_options* options) 
             ret = print_entry(entry.name, -1, NULL);
         } else {
             if (len + strlen(entry.name) > MAX_FILE_PATH_LEN) {
-                result = report_error(entry.name, -E_TOO_BIG);
+                result = report_file_error("ls: cannot access ", entry.name, -E_TOO_BIG);
                 continue;
             }
             strcpy(child + len, entry.name);
@@ -139,7 +132,7 @@ static i32 list_dir(i32 fd, const char* path, const struct ls_options* options) 
         if (ret)
             return ret;
     }
-    return ret == -E_NOENT ? result : report_error(path, ret);
+    return ret == -E_NOENT ? result : report_file_error("ls: cannot access ", path, ret);
 }
 
 static i32 list_path(const char* path, const struct ls_options* options) {
@@ -161,7 +154,7 @@ i32 main(i32 argc, char* argv[]) {
     bool flags[2] = { 0 };
     i32 first = get_options(argc, argv, "al", flags);
     if (first < 0) {
-        putstr("usage: ls [-al] [--] [path ...]\n");
+        puterr("usage: ls [-al] [--] [path ...]\n");
         return -E_INVAL;
     }
 

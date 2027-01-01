@@ -1,6 +1,5 @@
 #include "errno.h"
 #include "file.h"
-#include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
 #include "unistd.h"
@@ -63,7 +62,7 @@ i32 main(i32 argc, char* argv[]) {
     bool fields[WC_FIELDS] = { 0 };
     i32 first = get_options(argc, argv, "lwc", fields);
     if (first < 0) {
-        putstr("usage: wc [-lwc] [--] [file ...]\n");
+        puterr("usage: wc [-lwc] [--] [file ...]\n");
         return first;
     }
     if (!fields[WC_LINES] && !fields[WC_WORDS] && !fields[WC_BYTES])

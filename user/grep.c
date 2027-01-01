@@ -1,6 +1,5 @@
 #include "errno.h"
 #include "file.h"
-#include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
 
@@ -138,7 +137,7 @@ i32 main(i32 argc, char* argv[]) {
     struct grep_options options = { 0 };
     i32 first = get_options(argc, argv, "invF", options.flags);
     if (first < 0 || first >= argc) {
-        putstr("usage: grep [-invF] [--] pattern [file ...]\n");
+        puterr("usage: grep [-invF] [--] pattern [file ...]\n");
         return -E_INVAL;
     }
     options.pattern = argv[first++];

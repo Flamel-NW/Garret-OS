@@ -64,7 +64,7 @@ static i32 copy_file(const struct source_file* src, const char* target) {
 i32 main(i32 argc, char* argv[]) {
     i32 first = get_options(argc, argv, "", NULL);
     if (first < 0 || argc - first < 2) {
-        putstr("usage: cp [--] source ... target\n");
+        puterr("usage: cp [--] source ... target\n");
         return -E_INVAL;
     }
 
