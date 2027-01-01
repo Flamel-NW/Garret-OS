@@ -2,6 +2,7 @@
 
 #include "pmm.h"
 #include "assert.h"
+#include "errno.h"
 #include "inode.h"
 #include "vfs.h"
 #include "dev.h"
@@ -66,16 +67,19 @@ i32 dup_fm(struct file_manager* from, struct file_manager* to) {
     ASSERT(from != NULL && to != NULL);
     ASSERT(from->use_count > 0 && to->use_count == 0);
 
+    // 仅发布已取得的引用，失败时调用方通过 del_fm() 回收已复制的部分。
+    if (from->curr_dir && !inc_inode_ref_count(from->curr_dir))
+        return -E_MAX_OPEN;
     to->curr_dir = from->curr_dir;
-    if (to->curr_dir)
-        inc_inode_ref_count(to->curr_dir);
 
     for (u64 i = 0; i < MAX_FD_COUNT; i++) {
         struct file* from_file = &from->fd_array[i];
         if (from_file->state == FD_OPENED) {
             struct file* to_file = &to->fd_array[i];
             to_file->state = FD_INIT;
-            dup_fd_entry(from_file, to_file);
+            i32 ret = dup_fd_entry(from_file, to_file);
+            if (ret)
+                return ret;
         }
     }
     return 0;

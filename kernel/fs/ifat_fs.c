@@ -221,11 +221,8 @@ static i32 sync_ifat(struct fs* fs) {
     return ret;
 }
 
-static struct inode* get_ifat_root(struct fs* fs) {
-    struct inode* node;
-    if (load_ifat_inode(fs, IFAT_ROOT_INO, &node))
-        return NULL;
-    return node;
+static i32 get_ifat_root(struct fs* fs, struct inode** node_store) {
+    return load_ifat_inode(fs, IFAT_ROOT_INO, node_store);
 }
 
 // VFS 已持有设备链表锁，并且已经成功同步卷。

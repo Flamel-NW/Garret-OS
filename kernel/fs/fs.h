@@ -25,7 +25,7 @@ struct fs {
     u32 type;           // filesystem type
 
     i32 (*sync) (struct fs* fs);
-    struct inode* (*get_root) (struct fs* fs);
+    i32 (*get_root) (struct fs* fs, struct inode** node_store);
     i32 (*unmount) (struct fs* fs);
     void (*cleanup) (struct fs* fs);
 };

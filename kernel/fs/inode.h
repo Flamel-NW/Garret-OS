@@ -87,6 +87,7 @@ struct inode* alloc_inode(u32 type);
 void init_inode(struct inode* node, const struct inode_ops* ops, struct fs* fs);
 void free_inode(struct inode* node);
 
+// 成功时返回新的引用数，达到上限时返回 0 且不修改计数。
 u32 inc_inode_ref_count(struct inode* node);
 u32 dec_inode_ref_count(struct inode* node);
 

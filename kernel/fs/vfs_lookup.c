@@ -29,10 +29,10 @@ static i32 get_start_inode(char* path, char** sub_path_store, struct inode** nod
             return ret;
 
         ASSERT(dir->fs != NULL);
-        start = dir->fs->get_root(dir->fs);
+        ret = dir->fs->get_root(dir->fs, &start);
         dec_inode_ref_count(dir);
-        if (!start)
-            return -E_NA_DEV;
+        if (ret)
+            return ret;
     } else if (*sep == ':') {
         u64 len = sep - path;
         if (len > MAX_DEV_NAME_LEN)

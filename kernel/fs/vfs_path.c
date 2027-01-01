@@ -16,8 +16,10 @@ i32 get_curr_dir(struct inode** dir_store) {
 
     down(&fm->sem);
     dir = fm->curr_dir;
-    if (dir)
-        inc_inode_ref_count(dir);
+    if (dir && !inc_inode_ref_count(dir)) {
+        up(&fm->sem);
+        return -E_MAX_OPEN;
+    }
     up(&fm->sem);
 
     if (!dir)
@@ -45,7 +47,10 @@ i32 set_curr_dir(struct inode* dir) {
             up(&fm->sem);
             return ret ? ret : -E_NOT_DIR;
         }
-        inc_inode_ref_count(dir);
+        if (!inc_inode_ref_count(dir)) {
+            up(&fm->sem);
+            return -E_MAX_OPEN;
+        }
     }
 
     fm->curr_dir = dir;

@@ -90,17 +90,15 @@ i32 get_dev_root(const char* name, struct inode** node_store) {
         if (strcmp(vdev->name, name) != 0)
             continue;
 
-        struct inode* node = NULL;
         if (vdev->fs) {
-            node = vdev->fs->get_root(vdev->fs);
+            ret = vdev->fs->get_root(vdev->fs, node_store);
         } else if (!vdev->mountable) {
-            node = vdev->node;
-            inc_inode_ref_count(node);
-        }
-
-        if (node) {
-            *node_store = node;
-            ret = 0;
+            if (inc_inode_ref_count(vdev->node)) {
+                *node_store = vdev->node;
+                ret = 0;
+            } else {
+                ret = -E_MAX_OPEN;
+            }
         } else {
             ret = -E_NA_DEV;
         }

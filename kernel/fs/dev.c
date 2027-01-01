@@ -72,7 +72,8 @@ static i32 dev_lookup(struct inode* node, char* path, struct inode** node_store)
     if (*path != '\0')
         return -E_NOENT;
 
-    inc_inode_ref_count(node);
+    if (!inc_inode_ref_count(node))
+        return -E_MAX_OPEN;
     *node_store = node;
     return 0;
 }

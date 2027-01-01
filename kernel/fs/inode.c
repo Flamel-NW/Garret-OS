@@ -13,12 +13,11 @@ struct inode* alloc_inode(u32 type) {
 }
 
 void init_inode(struct inode* node, const struct inode_ops* ops, struct fs* fs) {
-    node->ref_count = 0;
+    node->ref_count = 1;
     node->open_count = 0;
     init_sem(&node->write_sem, 1);
     node->ops = ops;
     node->fs = fs;
-    inc_inode_ref_count(node);
 }
 
 void free_inode(struct inode* node) {
@@ -28,6 +27,8 @@ void free_inode(struct inode* node) {
 }
 
 u32 inc_inode_ref_count(struct inode* node) {
+    if (node->ref_count >= MAX_INODE_COUNT - 1)
+        return 0;
     node->ref_count++;
     return node->ref_count;
 }
@@ -46,6 +47,7 @@ u32 dec_inode_ref_count(struct inode* node) {
 }
 
 u32 inc_inode_open_count(struct inode* node) {
+    ASSERT(node->open_count < node->ref_count);
     node->open_count++;
     return node->open_count;
 }

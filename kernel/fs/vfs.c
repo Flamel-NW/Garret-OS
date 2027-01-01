@@ -33,8 +33,10 @@ i32 get_bootfs(struct inode** node_store) {
 
     down(&g_bootfs_sem);
     node = g_bootfs_node;
-    if (node)
-        inc_inode_ref_count(node);
+    if (node && !inc_inode_ref_count(node)) {
+        up(&g_bootfs_sem);
+        return -E_MAX_OPEN;
+    }
     up(&g_bootfs_sem);
 
     if (!node)

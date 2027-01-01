@@ -28,7 +28,7 @@ void init_fd_array(struct file* fd_array);
 
 void open_fd_entry(struct file* file);
 void close_fd_entry(struct file* file);
-void dup_fd_entry(struct file* from, struct file* to);
+i32 dup_fd_entry(struct file* from, struct file* to);
 
 bool check_fd_access(i32 fd, bool readable, bool writable);
 

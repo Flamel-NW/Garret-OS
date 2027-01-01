@@ -85,11 +85,12 @@ static i32 load_ifat_inode_nolock(struct fs* fs, u32 ino, struct inode** node_st
 
     struct inode* node = ifat->active_inodes[ino];
     if (node) {
-        if (node->ref_count >= MAX_INODE_COUNT - 1)
+        u32 ref_count = inc_inode_ref_count(node);
+        if (!ref_count)
             return -E_MAX_OPEN;
 
         // 引用从 0 恢复到 1 时，旧的回收操作可能仍在等待卷锁。
-        if (inc_inode_ref_count(node) == 1)
+        if (ref_count == 1)
             inode2ifat(node)->reclaim_count++;
     } else {
         const struct inode_ops* ops;

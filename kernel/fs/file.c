@@ -89,20 +89,24 @@ void close_fd_entry(struct file* file) {
     release_fd_entry(file);
 }
 
-void dup_fd_entry(struct file* from, struct file* to) {
+i32 dup_fd_entry(struct file* from, struct file* to) {
     ASSERT(from->state == FD_OPENED && to->state == FD_INIT);
+
+    struct inode* node = from->node;
+    if (!inc_inode_ref_count(node)) {
+        free_fd_entry(to);
+        return -E_MAX_OPEN;
+    }
+    inc_inode_open_count(node);
 
     to->offset = from->offset;
     to->readable = from->readable;
     to->writable = from->writable;
     to->append = from->append;
 
-    struct inode* node = from->node;
-    inc_inode_ref_count(node);
-    inc_inode_open_count(node);
-
     to->node = node;
     open_fd_entry(to);
+    return 0;
 }
 
 // 调用方持有 fm->sem，查找成功后不增加 open_count
@@ -531,10 +535,10 @@ i32 dup_file(i32 from_fd, i32 to_fd) {
     i32 ret = get_fd_entry(from_fd, &from_file);
     if (!ret)
         ret = alloc_fd_entry(to_fd, &to_file);
-    if (!ret) {
-        dup_fd_entry(from_file, to_file);
+    if (!ret)
+        ret = dup_fd_entry(from_file, to_file);
+    if (!ret)
         ret = to_file->fd;
-    }
     up(&fm->sem);
 
     return ret;
