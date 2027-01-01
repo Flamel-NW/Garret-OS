@@ -28,21 +28,51 @@ i32 get_options(i32 argc, char* argv[], const char* options, bool* flags) {
     return first;
 }
 
-i32 get_target_path(const char* source, const char* target, bool require_dir, char* path) {
+i32 check_target_dir(const char* target, bool require_dir) {
     i32 fd = sys_open(target, O_RDONLY);
-    bool is_dir = false;
-    if (fd >= 0) {
-        struct stat stat;
-        i32 ret = sys_fstat(fd, &stat);
-        i32 close_ret = sys_close(fd);
-        if (ret || close_ret)
-            return ret ? ret : close_ret;
-        is_dir = (stat.st_mode & S_IFMT) == S_IFDIR;
-    } else if (require_dir || fd != -E_NOENT)
-        return fd;
+    if (fd < 0)
+        return !require_dir && fd == -E_NOENT ? 0 : fd;
 
-    if (require_dir && !is_dir)
-        return -E_NOT_DIR;
+    struct stat stat;
+    i32 ret = sys_fstat(fd, &stat);
+    i32 close_ret = sys_close(fd);
+    if (ret || close_ret)
+        return ret ? ret : close_ret;
+    if ((stat.st_mode & S_IFMT) == S_IFDIR)
+        return 1;
+    return require_dir ? -E_NOT_DIR : 0;
+}
+
+// 查重和拼接必须使用同一规则，同时支持 disk:name、disk:/name 和普通相对路径。
+static const char* get_file_name(const char* source) {
+    const char* name = source;
+    for (const char* p = source; *p; p++) {
+        if (*p == '/' || *p == ':')
+            name = p + 1;
+    }
+    return name;
+}
+
+// 多源操作共用一个目标目录。在修改第一个文件之前排除同名覆盖。
+const char* find_duplicate_name(char* sources[], i32 count) {
+    const char* names[MAX_EXEC_ARG_COUNT];
+    i32 used = 0;
+    for (i32 i = 0; i < count; i++) {
+        if (!sources[i])
+            continue;
+        const char* name = get_file_name(sources[i]);
+        if (!*name)
+            continue;
+        for (i32 j = 0; j < used; j++) {
+            if (!strcmp(names[j], name))
+                return name;
+        }
+        names[used++] = name;
+    }
+    return NULL;
+}
+
+i32 get_target_path(const char* source, const char* target, bool is_dir, char* path) {
     u64 len = strlen(target);
     if (!len || !*source)
         return -E_INVAL;
@@ -52,12 +82,7 @@ i32 get_target_path(const char* source, const char* target, bool require_dir, ch
     if (!is_dir)
         return 0;
 
-    // 同时支持 disk:name、disk:/name 和普通相对路径。
-    const char* name = source;
-    for (const char* p = source; *p; p++) {
-        if (*p == '/' || *p == ':')
-            name = p + 1;
-    }
+    const char* name = get_file_name(source);
     if (!*name)
         return -E_INVAL;
     if (path[len - 1] != '/' && path[len - 1] != ':')
