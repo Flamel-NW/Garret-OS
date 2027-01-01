@@ -52,5 +52,7 @@ boot_page_table_sv39:
     # 中间507个页表项设置为0, 因此 V = 0, 意味着是空的(unmapped) 
     .zero 8 * 507
     # 0x FFFFFFFF 80000000 map to 0x 00000000 80000000 (1G)
-    # 设置最后一个页表项, PPN = 0x80000, 标志位VRWXD均为1
+    # 高地址映射位于索引 510，索引 511 必须留空，避免与后续数据重叠。
     .quad (0x80000 << 10) | 0xcf # VRWXD
+    .zero 8
+    .size boot_page_table_sv39, . - boot_page_table_sv39
