@@ -73,19 +73,25 @@ void del_test_vmm(struct vm_manager* vmm) {
 }
 
 i32 vm_map(struct vm_manager* vmm, u64 addr, u64 len, u32 vm_flags, struct vm_area** vma_store) {
+    if (!len || addr < USER_BEGIN || addr >= USER_END || len > USER_END - addr)
+        return -E_INVAL;
+
     u64 start = rounddown(addr, PAGE_SIZE);
     u64 end = roundup(addr + len, PAGE_SIZE);
-
-    if (!user_access(start, end)) 
-        return -E_INVAL;
-
     ASSERT(vmm != NULL);
 
-    struct vm_area* vma = find_vma(vmm, start);
-    if (vma && end > vma->vm_start)
-        return -E_INVAL;
+    // 起点可能落在空洞中，仍需检查新区间是否跨入后面的映射。
+    struct list* list = &vmm->vma_list;
+    while ((list = list->next) != &vmm->vma_list) {
+        struct vm_area* curr = LIST2VMA(list_link, list);
+        if (curr->vm_start >= end)
+            break;
+        if (curr->vm_end > start)
+            return -E_INVAL;
+    }
 
-    if (!(vma = init_vma(start, end, vm_flags)))
+    struct vm_area* vma = init_vma(start, end, vm_flags);
+    if (!vma)
         return -E_NO_MEM;
 
     add_vma(vmm, vma);
