@@ -3,8 +3,7 @@
 
 #include "defs.h"
 #include "list.h"
-
-#define PIPE_BUF_SIZE   512
+#include "unistd.h"
 
 
 struct inode;

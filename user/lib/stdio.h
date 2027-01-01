@@ -9,6 +9,9 @@
 i32 write_all(i32 fd, const void* buf, u64 len);
 void putch(char c);
 void putstr(const char* str);
+void puterr(const char* message);
+// parts 以 NULL 结束，ret 非零时在末尾补上错误码和换行。
+void write_error(const char* const parts[], i32 ret);
 
 // 返回一个无符号字节，文件结束或读取失败时返回 EOF。
 i32 getch(void);

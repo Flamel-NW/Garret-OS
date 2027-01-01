@@ -28,6 +28,36 @@ void putstr(const char* str) {
     write_all(FD_STDOUT, str, strlen(str));
 }
 
+void puterr(const char* message) {
+    write_all(FD_STDERR, message, strlen(message));
+}
+
+void write_error(const char* const parts[], i32 ret) {
+    char code[16];
+    const char* suffix[] = { ", error ", code, "\n", NULL };
+
+    // 短诊断一次写完，避免多个进程的消息在管道中交错。长路径分段写，不截断。
+    char buf[PIPE_BUF_SIZE];
+    u64 used = 0;
+    while (*parts || ret) {
+        if (!*parts) {
+            i32toa(ret, 10, code, sizeof(code));
+            parts = suffix;
+            ret = 0;
+        }
+        for (const char* s = *parts++; *s; s++) {
+            if (used == sizeof(buf)) {
+                if (write_all(FD_STDERR, buf, used))
+                    return;
+                used = 0;
+            }
+            buf[used++] = *s;
+        }
+    }
+    if (used)
+        write_all(FD_STDERR, buf, used);
+}
+
 i32 getch(void) {
     u8 c;
     return sys_read(FD_STDIN, &c, sizeof(c)) == 1 ? c : EOF;
@@ -63,7 +93,7 @@ void put_u64(u64 value, u8 base) {
     if (u64toa(value, base, buf, 128))
         putstr(buf);
     else
-        putstr("u64toa error\n");
+        puterr("u64toa error\n");
 }
 
 void put_i64(i64 value, u8 base) {
@@ -71,5 +101,5 @@ void put_i64(i64 value, u8 base) {
     if (i64toa(value, base, buf, 128))
         putstr(buf);
     else
-        putstr("i64toa error\n");
+        puterr("i64toa error\n");
 }

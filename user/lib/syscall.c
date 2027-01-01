@@ -26,7 +26,7 @@ i32 sys_yield() {
 
 i32 sys_exit(i32 status) {
     i32 ret = syscall(SYS_EXIT, status, 0, 0, 0, 0);
-    putstr("BUG: exit failed.\n");
+    puterr("BUG: exit failed.\n");
     while (true)
         continue;
     return ret;

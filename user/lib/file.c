@@ -3,7 +3,6 @@
 #include "errno.h"
 #include "stat.h"
 #include "stdio.h"
-#include "stdlib.h"
 #include "string.h"
 #include "syscall.h"
 #include "unistd.h"
@@ -145,31 +144,6 @@ i32 write_output(const char* command, const void* buf, u64 len) {
     if (ret && ret != -E_PIPE)
         report_file_error(command, ": cannot write stdout", ret);
     return ret;
-}
-
-// exec 只保留标准输入和输出。诊断直接写终端，避免混入管道或重定向文件。
-void write_error(const char* const parts[], i32 ret) {
-    i32 fd = sys_open("stdout:", O_WRONLY);
-    if (fd < 0)
-        return;
-    while (*parts) {
-        if (write_all(fd, *parts, strlen(*parts)))
-            break;
-        parts++;
-    }
-    if (!*parts && ret) {
-        char code[16];
-        i32toa(ret, 10, code, sizeof(code));
-        if (!write_all(fd, ", error ", sizeof(", error ") - 1) &&
-                !write_all(fd, code, strlen(code)))
-            write_all(fd, "\n", 1);
-    }
-    sys_close(fd);
-}
-
-void puterr(const char* message) {
-    const char* parts[] = { message, NULL };
-    write_error(parts, 0);
 }
 
 i32 report_file_error(const char* message, const char* path, i32 ret) {

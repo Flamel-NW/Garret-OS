@@ -4,7 +4,7 @@
 #include "stdio.h"
 #include "syscall.h"
 #include "errno.h"
-#include "string.h"
+#include "stdlib.h"
 
 
 static bool is_panic = false;
@@ -18,31 +18,24 @@ static void panic_dead() {
 }
 
 
+static void report_assert(const char* message, const char* file, const char* func,
+        i32 line, const char* str) {
+    char number[16];
+    i32toa(line, 10, number, sizeof(number));
+    const char* parts[] = {
+        message, file, ", func: ", func, ", line: ", number, ".\n", str, "\n\n", NULL
+    };
+    write_error(parts, 0);
+}
+
 void warn(const char* file, const char* func, i32 line, const char* str) {
-    putstr("user warning at file: ");
-    putstr(file);
-    putstr(", func: ");
-    putstr(func);
-    putstr(", line: ");
-    put_u64(line, 10);
-    putstr(".\n");
-    putstr(str);
-    putch('\n');
-    putch('\n');
+    report_assert("user warning at file: ", file, func, line, str);
 }
 
 void panic(const char* file, const char* func, i32 line, const char* str) {
     if (!is_panic) {
-        putstr("user panic at file: ");
-        putstr(file);
-        putstr(", func: ");
-        putstr(func);
-        putstr(", line: ");
-        put_u64(line, 10);
-        putstr(".\n");
-        putstr(str);
-        putch('\n');
-        putch('\n');
-    } 
+        is_panic = true;
+        report_assert("user panic at file: ", file, func, line, str);
+    }
     panic_dead();
 }

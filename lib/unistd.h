@@ -62,7 +62,9 @@
 
 #define FD_STDIN            0           // standard input
 #define FD_STDOUT           1           // standard output
+#define FD_STDERR           2           // standard error
 #define FD_AUTO             INT32_MIN   // use the first free fd
+#define PIPE_BUF_SIZE       512         // maximum atomic pipe write in bytes
 
 /* VFS seek modes */
 #define SEEK_SET            0           // relative to the beginning of the file

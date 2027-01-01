@@ -387,6 +387,11 @@ static i32 user_main(void* arg) {
         put_fm(g_curr_proc);
         PANIC("init stdout failed.");
     }
+    // 两个输出默认共用终端，之后可以分别关闭或重定向。
+    if (dup_file(FD_STDOUT, FD_STDERR) != FD_STDERR) {
+        put_fm(g_curr_proc);
+        PANIC("init stderr failed.");
+    }
 
     // 内核线程没有用户地址空间，参数数组须位于 kernel_access() 允许的内核映像内。
     static const char* const argv[] = { TEST, NULL };

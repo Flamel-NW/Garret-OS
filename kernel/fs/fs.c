@@ -55,8 +55,8 @@ void del_fm(struct file_manager* fm) {
 void close_files(struct file_manager* fm) {
     ASSERT(fm != NULL && fm->use_count > 0);
 
-    // 保留标准输入、标准输出及其重定向状态。
-    for (u64 i = FD_STDOUT + 1; i < MAX_FD_COUNT; i++) {
+    // exec 保留三个标准描述符及其重定向状态。
+    for (u64 i = FD_STDERR + 1; i < MAX_FD_COUNT; i++) {
         struct file* file = &fm->fd_array[i];
         if (file->state == FD_OPENED)
             close_fd_entry(file);

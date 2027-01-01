@@ -71,7 +71,7 @@ i32 main(void) {
         if (!ret)
             pids[i] = 0;
         if (ret || status) {
-            putstr("matrix: wait or child failed.\n");
+            puterr("matrix: wait or child failed.\n");
             kill_children(pids);
             PANIC("FAIL: T.T\n");
         }
