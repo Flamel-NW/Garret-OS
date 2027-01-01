@@ -29,6 +29,7 @@ i32 sys_fstat(i32 fd, struct stat* stat);
 i32 sys_fsync(i32 fd);
 i32 sys_getcwd(char* buf, u64 len);
 i32 sys_unlink(const char* path);
+i32 sys_link(const char* old_path, const char* new_path);
 i32 sys_get_dir_entry(i32 fd, struct dirent* dirent);
 i32 sys_dup(i32 from_fd, i32 to_fd);
 // 成功返回 0，fds[0] 为读端，fds[1] 为写端。

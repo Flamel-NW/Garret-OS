@@ -30,6 +30,7 @@
 #define SYS_FSYNC           111
 #define SYS_GETCWD          121
 #define SYS_UNLINK          122
+#define SYS_LINK            123
 #define SYS_GET_DIR_ENTRY   128
 #define SYS_DUP             130
 #define SYS_PIPE            131

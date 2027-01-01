@@ -116,6 +116,12 @@ static i32 sys_unlink(u64 arg[]) {
     return do_unlink(user_path);
 }
 
+static i32 sys_link(u64 arg[]) {
+    const char* user_old_path = (const char*) arg[0];
+    const char* user_new_path = (const char*) arg[1];
+    return do_link(user_old_path, user_new_path);
+}
+
 static i32 sys_get_dir_entry(u64 arg[]) {
     i32 fd = (i32) arg[0];
     struct dirent* user_dirent = (struct dirent*) arg[1];
@@ -153,6 +159,7 @@ static i32 (*syscalls[]) (u64 arg[]) = {
     [SYS_FSYNC]         = sys_fsync,
     [SYS_GETCWD]        = sys_getcwd,
     [SYS_UNLINK]        = sys_unlink,
+    [SYS_LINK]          = sys_link,
     [SYS_GET_DIR_ENTRY] = sys_get_dir_entry,
     [SYS_DUP]           = sys_dup,
     [SYS_PIPE]          = sys_pipe,

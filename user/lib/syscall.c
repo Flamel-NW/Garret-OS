@@ -100,6 +100,10 @@ i32 sys_unlink(const char* path) {
     return syscall(SYS_UNLINK, (u64) path, 0, 0, 0, 0);
 }
 
+i32 sys_link(const char* old_path, const char* new_path) {
+    return syscall(SYS_LINK, (u64) old_path, (u64) new_path, 0, 0, 0);
+}
+
 i32 sys_get_dir_entry(i32 fd, struct dirent* dirent) {
     return syscall(SYS_GET_DIR_ENTRY, fd, (u64) dirent, 0, 0, 0);
 }

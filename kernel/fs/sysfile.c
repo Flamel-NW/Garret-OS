@@ -15,6 +15,7 @@
 
 
 static i32 copy_path(struct vm_manager* vmm, char* dst, const char* src) {
+    _Static_assert(MAX_FILE_PATH_LEN + 1 <= PAGE_SIZE, "path exceeds one page");
     u64 remaining = MAX_FILE_PATH_LEN + 1;
 
     // 每次只复制到当前页末，路径已经结束时不要求下一页可读。
@@ -37,8 +38,6 @@ static i32 copy_path(struct vm_manager* vmm, char* dst, const char* src) {
 }
 
 i32 do_open(const char* user_path, u32 open_flags) {
-    _Static_assert(MAX_FILE_PATH_LEN + 1 <= PAGE_SIZE, "path exceeds one page");
-
     struct vm_manager* vmm = g_curr_proc->vmm;
     if (!vmm || !user_path)
         return -E_INVAL;
@@ -94,6 +93,35 @@ i32 do_pipe(i32 user_fds[2]) {
         return -E_INVAL;
     }
     return 0;
+}
+
+i32 do_link(const char* user_old_path, const char* user_new_path) {
+    struct vm_manager* vmm = g_curr_proc->vmm;
+    if (!vmm || !user_old_path || !user_new_path)
+        return -E_INVAL;
+
+    struct page* old_page = alloc_page();
+    if (!old_page)
+        return -E_NO_MEM;
+    struct page* new_page = alloc_page();
+    if (!new_page) {
+        free_page(old_page);
+        return -E_NO_MEM;
+    }
+
+    char* old_path = (char*) page2va(old_page);
+    char* new_path = (char*) page2va(new_page);
+    lock_vmm(vmm);
+    i32 ret = copy_path(vmm, old_path, user_old_path);
+    if (!ret)
+        ret = copy_path(vmm, new_path, user_new_path);
+    unlock_vmm(vmm);
+
+    if (!ret)
+        ret = link_vfs_file(old_path, new_path);
+    free_page(new_page);
+    free_page(old_page);
+    return ret;
 }
 
 i32 do_unlink(const char* user_path) {

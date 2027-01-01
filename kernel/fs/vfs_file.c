@@ -78,6 +78,30 @@ i32 close_vfs_file(struct inode* node) {
     return 0;
 }
 
+i32 link_vfs_file(char* old_path, char* new_path) {
+    struct inode* target;
+    i32 ret = lookup_path(old_path, &target);
+    if (ret)
+        return ret;
+
+    struct inode* dir;
+    char* name;
+    ret = lookup_parent(new_path, &dir, &name);
+    if (!ret) {
+        if (!strcmp(name, ".") || !strcmp(name, ".."))
+            ret = -E_INVAL;
+        else if (!target->fs || target->fs != dir->fs)
+            ret = -E_XDEV;
+        else if (!dir->ops->link)
+            ret = -E_UNIMP;
+        else
+            ret = link_inode(dir, name, target);
+        dec_inode_ref_count(dir);
+    }
+    dec_inode_ref_count(target);
+    return ret;
+}
+
 i32 unlink_vfs_file(char* path) {
     struct inode* dir;
     char* name;

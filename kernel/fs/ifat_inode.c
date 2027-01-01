@@ -24,6 +24,7 @@ static i32 ifat_truncate(struct inode* node, i64 len);
 static i32 ifat_lookup(struct inode* node, char* name, struct inode** node_store);
 static i32 ifat_get_dir_entry(struct inode* node, struct iobuf* iob);
 static i32 ifat_create(struct inode* node, const char* name, bool excl, struct inode** node_store);
+static i32 ifat_link(struct inode* node, const char* name, struct inode* target);
 static i32 ifat_unlink(struct inode* node, const char* name);
 static i32 ifat_get_path(struct inode* node, struct iobuf* iob);
 
@@ -43,6 +44,7 @@ static const struct inode_ops g_ifat_file_ops = {
     .lookup = ifat_lookup,
     .get_dir_entry = ifat_get_dir_entry,
     .create = ifat_create,
+    .link = ifat_link,
     .unlink = ifat_unlink,
     .get_path = ifat_get_path,
 };
@@ -62,6 +64,7 @@ static const struct inode_ops g_ifat_dir_ops = {
     .lookup = ifat_lookup,
     .get_dir_entry = ifat_get_dir_entry,
     .create = ifat_create,
+    .link = ifat_link,
     .unlink = ifat_unlink,
     .get_path = ifat_get_path,
 };
@@ -801,6 +804,13 @@ static i32 alloc_ifat_disk_inode_nolock(struct ifat_fs* ifat, u32* ino_store) {
     return -E_NO_SPACE;
 }
 
+// 目录项可能跨块。追加失败时只需恢复原长度并释放新增块，无需再次访问设备。
+static void undo_ifat_dir_append_nolock(struct ifat_fs* ifat, struct ifat_inode* info, u64 old_size) {
+    u64 keep = roundup(old_size, IFAT_BLOCK_SIZE) / IFAT_BLOCK_SIZE;
+    free_ifat_chain_nolock(ifat, info, keep);
+    info->disk_inode->size = old_size;
+}
+
 static i32 ifat_create(struct inode* node, const char* name, bool excl, struct inode** node_store) {
     if (!node_store)
         return -E_INVAL;
@@ -831,11 +841,42 @@ static i32 ifat_create(struct inode* node, const char* name, bool excl, struct i
         ret = load_ifat_inode_nolock(node->fs, ino, node_store);
 
     if (ret && need_create) {
-        // 只在原目录末尾追加过数据，恢复长度和块链即可，无需再次访问设备。
-        u64 keep = roundup(old_size, IFAT_BLOCK_SIZE) / IFAT_BLOCK_SIZE;
-        free_ifat_chain_nolock(ifat, info, keep);
-        info->disk_inode->size = old_size;
+        undo_ifat_dir_append_nolock(ifat, info, old_size);
         ifat->inode_table[ino] = (struct ifat_disk_inode) {0};
+    }
+    up(&ifat->sem);
+    return ret;
+}
+
+static i32 ifat_link(struct inode* node, const char* name, struct inode* target) {
+    struct ifat_fs* ifat = fs2ifat(node->fs);
+    struct ifat_inode* dir = inode2ifat(node);
+    struct ifat_inode* info = inode2ifat(target);
+    struct ifat_disk_inode* disk_inode = info->disk_inode;
+
+    down(&ifat->sem);
+    // VFS 持有的引用只能防止回收，查找后最后一个名称仍可能已被删除。
+    i32 ret;
+    if (!disk_inode->nlinks || !dir->disk_inode->nlinks)
+        ret = -E_NOENT;
+    else if (disk_inode->type == S_IFDIR)
+        ret = -E_IS_DIR;
+    else {
+        ret = lookup_ifat_dir_entry_nolock(ifat, dir, name, NULL, NULL);
+        if (!ret)
+            ret = -E_EXISTS;
+        else if (ret == -E_NOENT)
+            ret = disk_inode->nlinks == UINT16_MAX ? -E_MAX_LINKS : 0;
+    }
+
+    if (!ret) {
+        u64 old_size = dir->disk_inode->size;
+        u64 index = old_size / sizeof(struct ifat_disk_entry);
+        ret = write_ifat_dir_entry_nolock(ifat, dir, index, name, info->ino);
+        if (ret)
+            undo_ifat_dir_append_nolock(ifat, dir, old_size);
+        else
+            disk_inode->nlinks++;
     }
     up(&ifat->sem);
     return ret;
