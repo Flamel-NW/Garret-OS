@@ -179,6 +179,7 @@ static i32 ifat_fstat(struct inode* node, struct stat* stat) {
     down(&ifat->sem);
     const struct ifat_disk_inode* disk_inode = inode2ifat(node)->disk_inode;
     stat->st_mode = disk_inode->type;
+    stat->st_ino = inode2ifat(node)->ino;
     stat->st_nlinks = disk_inode->nlinks;
     stat->st_size = disk_inode->size;
     stat->st_blocks = roundup(disk_inode->size, IFAT_BLOCK_SIZE) / IFAT_BLOCK_SIZE;

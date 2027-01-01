@@ -13,6 +13,7 @@
 
 struct stat {
     u32 st_mode;        // file type and permissions
+    u32 st_ino;         // iFAT inode number, 0 for devices and pipes
     u64 st_nlinks;      // number of hard links
     u64 st_blocks;      // number of blocks
     u64 st_size;        // size in bytes

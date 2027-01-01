@@ -489,6 +489,22 @@ i32 fsync_file(i32 fd) {
     return ret;
 }
 
+i32 truncate_file(i32 fd, i64 len) {
+    if (len < 0)
+        return -E_INVAL;
+
+    struct file* file;
+    i32 ret = acquire_file_write(fd, &file);
+    if (ret)
+        return ret;
+
+    // 普通文件已取得 write_sem，不能再通过 truncate_inode 重复加锁。
+    struct inode* node = file->node;
+    ret = node->ops->truncate ? node->ops->truncate(node, len) : -E_INVAL;
+    release_file_write(file);
+    return ret;
+}
+
 i32 get_file_dir_entry(i32 fd, struct dirent* dirent) {
     if (!dirent || dirent->offset < 0)
         return -E_INVAL;

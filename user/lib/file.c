@@ -12,6 +12,62 @@
 #define ASCII_EOT   0x04    // Ctrl+D
 
 
+i32 get_options(i32 argc, char* argv[], const char* options, bool* flags) {
+    i32 first = 1;
+    while (first < argc && argv[first][0] == '-' && argv[first][1]) {
+        const char* arg = argv[first++];
+        if (!strcmp(arg, "--"))
+            break;
+        for (const char* p = arg + 1; *p; p++) {
+            const char* option = strchr(options, *p);
+            if (!option)
+                return -E_INVAL;
+            flags[option - options] = true;
+        }
+    }
+    return first;
+}
+
+i32 get_target_path(const char* source, const char* target, bool require_dir, char* path) {
+    i32 fd = sys_open(target, O_RDONLY);
+    bool is_dir = false;
+    if (fd >= 0) {
+        struct stat stat;
+        i32 ret = sys_fstat(fd, &stat);
+        i32 close_ret = sys_close(fd);
+        if (ret || close_ret)
+            return ret ? ret : close_ret;
+        is_dir = (stat.st_mode & S_IFMT) == S_IFDIR;
+    } else if (require_dir || fd != -E_NOENT)
+        return fd;
+
+    if (require_dir && !is_dir)
+        return -E_NOT_DIR;
+    u64 len = strlen(target);
+    if (!len || !*source)
+        return -E_INVAL;
+    if (len > MAX_FILE_PATH_LEN)
+        return -E_TOO_BIG;
+    strcpy(path, target);
+    if (!is_dir)
+        return 0;
+
+    // 同时支持 disk:name、disk:/name 和普通相对路径。
+    const char* name = source;
+    for (const char* p = source; *p; p++) {
+        if (*p == '/' || *p == ':')
+            name = p + 1;
+    }
+    if (!*name)
+        return -E_INVAL;
+    if (path[len - 1] != '/' && path[len - 1] != ':')
+        path[len++] = '/';
+    if (len + strlen(name) > MAX_FILE_PATH_LEN)
+        return -E_TOO_BIG;
+    strcpy(path + len, name);
+    return 0;
+}
+
 i32 open_input(struct input_file* file, const char* path) {
     i32 fd = !strcmp(path, "-") ? FD_STDIN : sys_open(path, O_RDONLY);
     if (fd < 0)
