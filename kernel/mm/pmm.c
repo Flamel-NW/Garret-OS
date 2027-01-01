@@ -351,10 +351,12 @@ static void test_page() {
 
     num_free_pages = count_free_pages();
 
-    for (u64 i = rounddown(KERNEL_BEGIN_VA, PAGE_SIZE); 
-            i < g_num_kernel_pages << PAGE_SHIFT; i += PAGE_SIZE) {
-        ASSERT((p_pte = get_pte(g_bpt, i, 0)) != NULL);
-        ASSERT(pte2va(*p_pte) == i);
+    // DRAM 直接映射使用 1 GiB 根表叶子项，不能按普通三级页表向下查找。
+    for (u64 va = DRAM_BEGIN_VA; va < DRAM_END_VA; va += PAGE_SIZE) {
+        pte_t gpte = g_bpt[get_gptx(va)];
+        ASSERT((gpte & PTE_USER) == (PTE_V | PTE_R | PTE_W | PTE_X));
+        u64 pa = (pte2ppn(gpte) << PAGE_SHIFT) + (va & (GP_SIZE - 1));
+        ASSERT(pa == va - VA_PA_OFFSET);
     }
 
     ASSERT(g_bpt[0] == 0);
