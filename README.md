@@ -1,6 +1,6 @@
 # Garret-OS
 
-Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考了 [RISC-V uCore](https://github.com/Liurunda/riscv64-ucore/tree/lab8/lab8) 和 [xv6](https://github.com/mit-pdos/xv6-riscv)。内核使用 Sv39 分页，支持用户进程、Stride 调度、匿名管道和 [iFAT 文件系统](iFAT.md)。从 Shell 可以运行 ELF 程序、重定向输入输出、组合多级管道和管理文件链接。
+Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考了 [RISC-V uCore](https://github.com/Liurunda/riscv64-ucore/tree/lab8/lab8) 和 [xv6](https://github.com/mit-pdos/xv6-riscv)。内核使用 Sv39 分页，支持用户进程、Stride 调度、匿名管道和 [iFAT 文件系统](iFAT.md)。从 Shell 可以运行 ELF 程序、重定向输入输出、组合多级管道、管理多级目录和文件链接。
 
 ## 构建与运行
 
@@ -20,11 +20,34 @@ Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考
 - **增量构建**　`make Garret-OS`、`make qemu` 和 `make debug` 沿用上次选择的启动程序和打包模式。编译器用 `-MMD -MP` 生成 `.d` 文件，修改头文件会重编译依赖它的对象。修改 [kernel.ld](kernel.ld) 或 [user.ld](user/user.ld) 会重新链接相应的 ELF。镜像内的用户程序更新后，构建系统会重新打包镜像并链接内核。
 - **退出**　在交互式提示符下按 `Ctrl+C` 结束 Shell。正常回收后会看到 `all file systems unmounted.`、`init check memory pass.` 和 `Bye Bye!`。按 `Ctrl+A` 后再按 `x` 退出 QEMU。
 - **调试**　在一个终端执行 `make debug`，另一个终端执行 `gdb-multiarch Garret-OS`，在 GDB 中依次执行 `target remote :1234` 和 `continue`。使用 VS Code 和 CodeLLDB 时，可参考 [launch.json](.vscode/launch.json) 和 [tasks.json](.vscode/tasks.json)。
-- **文件保存**　`disk:` 是内存盘。重启 QEMU 会重新加载内核中打包的初始镜像，运行时创建的文件和链接不会写回宿主机。
+- **文件保存**　`disk:` 是内存盘。重启 QEMU 会重新加载内核中打包的初始镜像，运行时创建的文件、目录和链接不会写回宿主机。
 
 ## Shell 使用
 
-以下示例可在全新启动的 `build-sh` 镜像中按顺序执行。命令名就是可执行文件的路径，例如 `hello` 和 `disk:/hello` 在初始工作目录中指向同一程序。
+以下示例可在全新启动的 `build-sh` 镜像中按顺序执行。初始工作目录是 `disk:/`，镜像中的用户程序都放在这里。
+
+### 多级目录
+
+| 在 Shell 中输入 | 预期行为 |
+| --- | --- |
+| `mkdir work work/src` | 先创建 `work`，再在其中创建 `src` |
+| `cd work/src` | 进入新建的子目录 |
+| `pwd` | 打印 `disk:/work/src` |
+| `ls -al` | 只列出 `.` 和 `..`，链接数分别为 2 和 3 |
+| `hello` | 从启动根目录找到程序，输出 `hello pass.` |
+| `rmdir /work/src` | 当前目录仍在使用，报告 `error -15`（`-E_BUSY`） |
+| `cd ..` | 回到 `disk:/work` |
+| `cd` | 不带参数时回到启动根目录 `disk:/` |
+| `rmdir work` | 目录中还有 `src`，报告 `error -24`（`-E_NOT_EMPTY`） |
+| `rmdir work/src work` | 先删除空子目录，再删除父目录 |
+
+[mkdir](user/mkdir.c) 和 [rmdir](user/rmdir.c) 按参数顺序处理多个路径，某个路径出错后仍会继续处理后面的路径。创建时父目录必须已存在。删除前先清空目录，离开该目录并关闭仍指向它的描述符。详情见 [iFAT 多级目录管理](iFAT.md#46-多级目录管理)。
+
+[Shell](user/sh.c) 内建的 `cd` 会改变后续命令的工作目录。切换失败时保留原目录。管道中的 `cd` 只影响对应的子进程。通过软链接进入目录后，[pwd](user/pwd.c) 显示目标目录的实际路径。
+
+**命令查找**　外部命令名不含 `/` 和 `:` 时，Shell 先在当前目录查找，收到 `-E_NOENT` 后再到启动根目录查找。因此在空子目录中输入 `hello` 可以运行 `/hello`，输入 `./hello` 则只查找当前目录。文件参数和重定向路径没有这条查找规则，要查看根目录中的程序可用 `ls /hello`。
+
+### 链接、脚本与管道
 
 | 在 Shell 中输入 | 预期行为 |
 | --- | --- |
@@ -41,7 +64,7 @@ Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考
 | `ls hello \| sh` | 将上游输出的程序名交给下游 Shell 执行 |
 | `ln -s "ls hello" step; readlink step \| sh \| sh` | 先创建软链接，再通过三级管道依次输出命令、列出 `hello` 并运行它 |
 
-[Shell](user/sh.c) 在双引号外用分号分隔顺序执行的命令，用竖线连接并发运行的进程。`<` 和 `>` 优先于管道连接，`>` 会创建或截断文件。输入行最多保留 4095 字节，每条命令最多有 32 个参数，含程序名。当前没有后台作业和内建 `cd`。
+Shell 在双引号外用分号分隔顺序执行的命令，用竖线连接并发运行的进程。`<` 和 `>` 优先于管道连接，`>` 会创建或截断文件。输入行最多保留 4095 字节，每条命令最多有 32 个参数，含程序名。当前不支持后台作业。
 
 Shell 在调用 `exec` 前设置重定向。若[加载程序失败](iFAT.md#1-从镜像构建到程序执行)，子进程恢复原标准输出，再报告路径和错误。已经创建或截断的输出文件不会恢复。要执行文本中的命令，请将文件交给 `sh`。
 
@@ -54,7 +77,7 @@ Shell 在调用 `exec` 前设置重定向。若[加载程序失败](iFAT.md#1-�
 | 启动 | [entry.S](kernel/init/entry.S) 启用 Sv39 并切换到内核虚拟地址。[init_kernel](kernel/init/init.c) 初始化物理内存、异常入口、换页、调度、进程、文件系统和时钟 |
 | 进程与调度 | [proc.c](kernel/proc/proc.c) 管理 `fork`、`exec`、`exit` 和 `wait`。[Stride 调度器](kernel/proc/stride_scheduler.c) 选择可运行进程。[等待队列](kernel/sync/wait.c)、信号量和管程协调阻塞与唤醒 |
 | 异常与系统调用 | [用户库](user/lib/syscall.c) 通过 `ecall` 进入 [trap.c](kernel/trap/trap.c)。[系统调用表](kernel/syscall/syscall.c) 用 `a0` 接收调用号并返回 64 位结果，`a1` 至 `a5` 传递参数。不可恢复的用户态访存异常终止故障进程，父进程可继续运行 |
-| 文件与设备 | [文件层](kernel/fs/file.c) 管理描述符，标准输入为 0，标准输出为 1。VFS 把磁盘路径交给 [iFAT](iFAT.md)，[匿名管道](kernel/fs/pipe.c) 通过两个端点共享 512 字节环形缓冲区，不占磁盘目录项 |
+| 文件与设备 | [文件层](kernel/fs/file.c) 管理描述符，标准输入为 0，标准输出为 1。[VFS](kernel/fs/vfs_path.c) 管理工作目录并将磁盘路径交给 [iFAT](iFAT.md)。[匿名管道](kernel/fs/pipe.c) 通过两个端点共享 512 字节环形缓冲区，不占磁盘目录项 |
 
 [内核输出接口](kernel/lib/stdio.h) 和 [用户态输出接口](user/lib/stdio.h) 提供 `putstr`、`put_i64` 和 `put_u64`。内核直接使用控制台，用户程序通过文件描述符输出，因此可接入管道或重定向到文件。
 

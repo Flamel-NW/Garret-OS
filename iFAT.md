@@ -1,6 +1,6 @@
 # Garret-OS iFAT v1 文件系统实现报告
 
-iFAT（Inode-based File Allocation Table）是 Garret-OS 用于加载用户程序和存放普通文件的文件系统。内核启动时将 iFAT 镜像挂载到 `disk:`，通过 VFS 按路径打开 ELF。用户程序随后在同一卷上创建、读写、截断和删除文件。
+iFAT（Inode-based File Allocation Table）是 Garret-OS 用于加载用户程序和存放文件的文件系统。内核启动时将 iFAT 镜像挂载到 `disk:`，通过 VFS 按路径打开 ELF。用户程序可以在同一卷上管理多级目录、读写普通文件、创建硬链接和软链接。
 
 **目录项保存名称和 inode 编号，inode 记录文件属性和首块号，FAT 记录后续块号。** 同一 inode 可以有多个硬链接，共享一条块链。软链接有独立的 inode 和数据块，保存目标路径。inode 的类型字段和 FAT 表项分别标识空闲 inode 与空闲块，卷内无需额外的分配位图。
 
@@ -25,7 +25,9 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 2. **构造新映像**　`load_bin` 在一套新页表中映射程序段和用户栈。加载器通过 [copy_to_vmm](kernel/mm/vmm.c) 向尚未启用的地址空间写入参数字符串、`argc` 和 `argv`。普通系统调用的 `copy_to_user` 仍限于当前进程的地址空间。
 3. **成功切换或失败返回**　[replace_curr_vmm](kernel/proc/proc.c) 切换页表、刷新 TLB 并释放对旧地址空间的引用。内核执行 `fence.i`，设置用户栈指针和入口地址，最后释放对旧文件表的引用。若打开或加载失败，内核回收已分配的新资源，恢复原文件表，向原程序返回错误码。
 
-[Shell 的 runcmd](user/sh.c) 在重定向输出或连接管道写端前备份标准输出。`exec` 失败时，子进程用备份恢复输出并报告出错的路径。父进程通过 `wait_pipeline` 回收子进程，无需根据退出码猜测 ELF 是否有效。重定向在 `exec` 前完成，文件创建和截断的效果会保留。
+[Shell 的 runcmd](user/sh.c) 在重定向输出或连接管道写端前备份标准输出。执行外部命令时，先把原命令名交给 `exec`。若命令名不含 `/` 和 `:`、长度不超过 255 字节，且首次调用返回 `-E_NOENT`，Shell 会在名称前加 `/` 再试一次，保留原来的 `argv`。这条规则只用于 Shell 查找程序，内核始终按传入的路径执行。
+
+最终加载失败时，子进程用备份恢复输出并报告出错的路径。父进程通过 `wait_pipeline` 回收子进程。重定向在 `exec` 前完成，文件创建和截断的效果会保留。
 
 ## 2. 磁盘格式
 
@@ -72,6 +74,8 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 前两项固定为 `.` 和 `..`，分别指向自身和父目录。根目录的这两项都指向 1 号 inode。空目录长 520 字节。记录允许跨块，例如序号 15 的记录从字节偏移 3900 开始，前 196 字节位于第一块，后 64 字节位于第二块。
 
+**目录的链接数等于 2 加上直接子目录数。** 非根目录的两个基础链接来自父目录中的名称和自身的 `.`，根目录则来自自身的 `.` 和 `..`。每个直接子目录的 `..` 再贡献一次链接。普通文件和软链接只增加所在目录的记录数，不改变该目录的链接数。
+
 ## 3. 挂载与一致性校验
 
 [mount_ifat](kernel/fs/ifat_fs.c) 为卷分配临时块缓冲区，读取超级块，再用一段连续内存载入 inode 表和 FAT。只有以下检查全部通过，VFS 才会保存挂载结果。
@@ -94,7 +98,7 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 `sys_get_dir_entry` 使用调用者保存的 [dirent.offset](lib/dirent.h) 作为下一项的序号。从 0 开始，每成功读取一项加一，到末尾返回 `-E_NOENT`。删除可能改变目录项顺序。
 
-`sys_getcwd` 通过 [get_curr_dir_path](kernel/fs/vfs_path.c) 还原路径。VFS 写入设备名前缀，iFAT 沿 `..` 向上查找，在父目录中按子目录 inode 编号找回名称，从后向前拼出卷内路径。
+创建和删除目录时，VFS 只解析到父目录。末级名称和末尾斜杠的处理见[第 4.6 节](#46-多级目录管理)。
 
 ### 4.2 读写、定位与截断
 
@@ -143,7 +147,7 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 达到引用上限后，再次调用 `inc_inode_ref_count` 会返回 0 并保留原计数，调用方返回 `-E_MAX_OPEN`。`dup` 会归还预留的描述符槽位。`fork` 或 `exec` 复制文件表中途失败时，`copy_fm` 用 [del_fm](kernel/fs/fs.c) 释放副本已取得的工作目录和描述符引用，原文件表保持可用。
 
-[SYS_UNLINK](lib/unistd.h) 经 `do_unlink`、`unlink_vfs_file` 到达 [ifat_unlink](kernel/fs/ifat_inode.c)。删除普通文件或软链接的名称时，用末项填补被删位置，再截短目录并减少对应 inode 的链接数。删除末项时直接截短。删除软链接不影响它指向的文件。覆盖或截断失败时尝试恢复原记录，恢复也失败时发出警告并返回 `-E_UNSPECIFIED`。
+[SYS_UNLINK](lib/unistd.h) 经 [do_path](kernel/fs/sysfile.c)、[unlink_vfs_file](kernel/fs/vfs_file.c) 到达 [ifat_unlink](kernel/fs/ifat_inode.c)。删除普通文件或软链接的名称时，用末项填补被删位置，再截短目录并减少对应 inode 的链接数。删除末项时直接截短。删除软链接不影响它指向的文件。覆盖或截断失败时尝试恢复原记录，恢复也失败时发出警告并返回 `-E_UNSPECIFIED`。对普通目录名调用 `sys_unlink` 返回 `-E_IS_DIR`，删除空目录使用 `sys_rmdir`。
 
 目录项删除后，旧描述符仍可访问原文件，同名新文件可使用另一个 inode。最后一个内存引用释放时，`ifat_reclaim` 从活动表中移除 inode。此时若 `nlinks` 也为 0，才释放数据块链并清空磁盘 inode 槽位。
 
@@ -163,6 +167,31 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 通常 `open` 和 `exec` 跟随软链接。`O_CREATE` 可以通过悬空链接创建目标文件，配合 `O_EXCL` 时遇到已有链接返回 `-E_EXISTS`。`O_RDONLY | O_NOFOLLOW` 可打开末级软链接本身，读取其内容和属性。中间分量仍会展开，末尾的 `/` 要求解析到目录。[ls -l](user/ls.c) 利用该规则显示 `hi -> alias`，也能列出悬空或循环链接。
 
+### 4.6 多级目录管理
+
+| Shell 命令 | [用户接口](user/lib/syscall.h) | [系统调用号](lib/unistd.h) | VFS 入口 |
+| --- | --- | --- | --- |
+| [mkdir](user/mkdir.c) | `sys_mkdir` | `SYS_MKDIR`（126） | [make_vfs_dir](kernel/fs/vfs_file.c) |
+| [cd](user/sh.c) | `sys_chdir` | `SYS_CHDIR`（120） | [change_dir](kernel/fs/vfs_path.c) |
+| [pwd](user/pwd.c) | `sys_getcwd` | `SYS_GETCWD`（121） | [get_curr_dir_path](kernel/fs/vfs_path.c) |
+| [rmdir](user/rmdir.c) | `sys_rmdir` | `SYS_RMDIR`（127） | [remove_vfs_dir](kernel/fs/vfs_file.c) |
+
+`mkdir`、`chdir`、`rmdir` 和 `unlink` 共用 [do_path](kernel/fs/sysfile.c)。它在地址空间锁内将用户路径复制到一页内核内存，释放锁后调用 VFS，返回前释放临时页。
+
+**创建与删除的路径规则**　[lookup_dir_parent](kernel/fs/vfs_file.c) 去掉末尾斜杠，再查找父目录。中间分量可以是软链接，末级名称保留原义。若 `link` 指向目录，`mkdir link` 返回 `-E_EXISTS`，`rmdir link/` 返回 `-E_NOT_DIR`，而 `rmdir link/child` 会在目标目录中查找 `child`。根路径和末级的 `.`、`..` 均受保护，返回 `-E_INVAL`。
+
+**创建目录**　一次 `sys_mkdir` 只创建最后一级。父目录缺失时返回 `-E_NOENT`，中间分量是普通文件时返回 `-E_NOT_DIR`。要逐级创建，可以按[示例](README.md#多级目录)给 `mkdir` 传入多个路径。
+
+[ifat_mkdir](kernel/fs/ifat_inode.c) 在卷锁内查重，分配链接数为 2 的目录 inode。它与软链接共用 `init_ifat_entry_nolock`，先写入新目录的 `.` 和 `..`，再向父目录追加名称。追加成功后才增加父目录的链接数。若跨块追加失败，先恢复父目录原长度并释放新增块，再回收新目录的块链和 inode 槽位。
+
+**切换和查询工作目录**　[change_dir](kernel/fs/vfs_path.c) 跟随软链接找到目标，`set_curr_dir` 确认类型为目录并取得新引用后，才替换文件管理器中的 `curr_dir`。旧引用在释放文件表锁后归还，查找或切换失败时原工作目录保持不变。独立的 `cd` 在当前 Shell 中执行，管道中的 `cd` 在子进程中执行。若指定重定向，`cd` 先按原工作目录打开并关闭重定向文件，保留 Shell 的标准描述符。
+
+[do_getcwd](kernel/fs/sysfile.c) 通过 VFS 写入设备名前缀。iFAT 沿 `..` 向上查找，在父目录中按子目录 inode 编号找回名称，从后向前拼出卷内路径。因此 `pwd` 显示实际目录路径。含设备名前缀的路径超过 4095 字节时返回 `-E_TOO_BIG`。若路径在上限内，但有效的非空缓冲区放不下完整路径及结尾的 `\0`，则返回 `-E_NO_MEM`。
+
+**删除空目录**　[ifat_rmdir](kernel/fs/ifat_inode.c) 在卷锁内查找末级名称并检查类型。目录记录紧密排列，长度超过 520 字节就表示还有其他项，返回 `-E_NOT_EMPTY`。空目录的链接数应为 2，父目录的链接数至少为 3。若空目录仍在活动 inode 表中，例如某个进程正在使用该工作目录、持有打开的目录描述符或通过它查找路径，删除会返回 `-E_BUSY`。
+
+通过检查后，`del_ifat_dir_entry_nolock` 按[第 4.4 节](#44-描述符复制与删除)的规则移除父目录中的名称。只有写入和截断成功后，才将父目录的链接数减一并释放子目录的块链和 inode。整个过程沿用 iFAT v1 磁盘格式。
+
 ## 5. 同步、卸载与实现边界
 
 文件数据和目录记录直接写入设备，inode 表与 FAT 驻留内存。`sys_fsync` 通过 [sync_ifat](kernel/fs/ifat_fs.c) 写回整卷的两张表。默认卷每次写回 5 个块，共 20 KiB。整表同步省去了脏块跟踪，代价是写回量随卷容量增长。
@@ -171,11 +200,11 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 - **持久性**　`fsync` 写入运行中的 Ramdisk，宿主机上的 `ifat.img` 保持原样。v1 没有日志、掉电恢复或自动修复机制。
 - **容量与访问成本**　普通文件、子目录和软链接共用 254 个可分配槽位，可能先于数据块耗尽。目录查找按记录顺序逐项比较名称，随机定位的开销取决于沿链经过的块数。越过文件尾写入会实际分配中间块。
-- **接口范围**　镜像工具仅向根目录导入普通文件。运行时可遍历已有子目录、还原路径、创建硬链接和软链接。[用户接口](user/lib/syscall.h) 尚未提供 `mkdir`、`rmdir`、`chdir`、`ftruncate` 和 `rename`。标准输入输出设备与 [匿名管道](kernel/fs/pipe.c) 通过 VFS 访问，不占 iFAT 的 inode 槽位。
+- **接口范围**　镜像工具仅向根目录导入普通文件。运行时可以逐级创建目录、切换工作目录和删除空目录。[用户接口](user/lib/syscall.h) 尚未提供 `ftruncate` 和 `rename`。标准输入输出设备与 [匿名管道](kernel/fs/pipe.c) 通过 VFS 访问，不占 iFAT 的 inode 槽位。
 
 ## 6. 回归验证
 
-[第 6.4 节](#64-程序加载与文件操作回归)记录 `75de5c1` 的回归结果。第 6.1、6.2 节保留以 `4a901a0` 为基线的初版验证，包含后续的追加写入、跨页互斥和目录写入错误码修正。初版测试环境为 RV64、GCC 14.2、QEMU 10.2.1 和 GDB 17.1。构建与运行均在独立副本中完成。
+[第 6.5 节](#65-多级目录回归)记录多级目录的验证结果和复现方法。[第 6.4 节](#64-程序加载与文件操作回归)保留 `75de5c1` 的回归结果。第 6.1、6.2 节以 `4a901a0` 为基线，包含后续的追加写入、跨页互斥和目录写入错误码修正。初版测试环境为 RV64、GCC 14.2、QEMU 10.2.1 和 GDB 17.1。构建与运行均在独立副本中完成。
 
 ### 6.1 仓库内的用户程序
 
@@ -227,8 +256,27 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 | GDB 检查读缓冲区边界 | 首地址不可写时，文件偏移和标准输入读位置均未改变。请求 4 字节而只有前 2 字节可写时，读取返回 2，文件偏移也只增加 2 |
 | GDB 模拟 `readlink` 短写 | 将首次写入限制为 2 字节，下一次从偏移 2 继续写剩余 4 字节，终端收到完整的 `hello` 和换行 |
 
+### 6.5 多级目录回归
+
+在 `af1e56c` 上，`make build-sh` 成功打包 32 个用户程序。第 6.1 节的 11 个用例及 `linktest`、`symlinktest` 在同一 Shell 中全部通过。各次启动均通过内存自测和两组哲学家同步测试，退出时确认了 `all file systems unmounted.`、`init check memory pass.` 和 `Bye Bye!`。
+
+- **独立运行**　在仓库根目录执行 `make build-dirtest`，再执行 `make qemu`，预期看到 `dirtest pass.`。[dirtest](user/dirtest.c) 中的 `test_subdir` 检查不同层级的同名文件、硬链接、相对路径、工作目录还原和逐级删除。`test_rmdot` 检查从目录内和父目录访问时均不能删除 `.`、`..`。
+- **交互运行**　执行 `make build-sh` 和 `make qemu`，按 [README](README.md#shell-使用) 顺序运行目录、链接、脚本和管道示例，再输入 `dirtest`。实测 22 条示例命令的输出符合预期，包括删除正在使用的目录和非空目录时的两条报错，随后看到 `dirtest pass.`。
+
+下表记录开发期间的专项检查。磁盘满和设备故障使用临时镜像，单独运行 `dirtest` 不会触发这些条件。
+
+| 检查场景 | 观察结果 |
+| --- | --- |
+| 工作目录与引用 | 经软链接进入子目录后，`pwd` 显示实际路径。切换到普通文件或缺失路径失败，原工作目录保持不变。管道和子 Shell 中的 `cd` 不影响父 Shell。删除作为工作目录或被打开的空目录返回 `-E_BUSY`，释放引用后可删除 |
+| 并发操作 | 两个进程在同一父目录创建同名目录，只有一个成功，另一个返回 `-E_EXISTS`。并发删除同名空目录时只有一个成功，另一个返回 `-E_NOENT` |
+| 名称和 inode 上限 | 255 字节的名称可创建，256 字节返回 `-E_TOO_BIG`。含 32 个程序的初始镜像还能创建 222 个目录，槽位耗尽后返回 `-E_NO_SPACE`。删除一个目录即可复用槽位，全部清理后 inode 表、FAT 和根目录与初始镜像一致 |
+| 跨块创建失败 | 父目录长 3900 字节且卷内只剩一个空闲块时，新目录用掉最后一块，父目录无法扩展。创建返回 `-E_NO_SPACE`，父目录长度和链接数保持不变，归还的块可用于其他目录。清理后 inode 表和 FAT 与初始镜像逐字节一致 |
+| GDB 注入删除失败 | 分别在跨块覆盖的第二次写入和随后截短父目录时模拟设备写入失败。两次均保留原名称和末项。卸载后导出内存盘，将该镜像重新链接到内核再启动，挂载校验通过，两个目录都可访问 |
+
 ## 7. 设计来源与取舍
 
 - **参考实现**　借鉴 [File-System 的 grow_inode](https://github.com/Flamel-NW/File-System/blob/752ca72ac84777ff2e245d1f94ac4f4b3aa7a201/starter-code/inode.c#L69) 用首块和后继数组组织文件的思路、[FAT 规范第 4.3 节](https://www.scs.stanford.edu/~zyedidia/docs/_other/fat.pdf#page=20) 用零值识别空闲项的约定，以及 [xv6 的 ialloc](https://github.com/mit-pdos/xv6-riscv/blob/riscv/kernel/fs.c#L201) 通过类型字段识别空闲 inode 的方法。
 - **适配改写**　参考 RISC-V uCore Lab8 的 [sfs_do_mount](https://github.com/Liurunda/riscv64-ucore/blob/lab8/lab8/kern/fs/sfs/sfs_fs.c#L149) 和 [load_icode_read](https://github.com/Liurunda/riscv64-ucore/blob/lab8/lab8/kern/process/proc.c#L570)，用 Garret-OS 的设备、VFS 和内核文件接口完成挂载与 ELF 加载。启动验收沿用 [Lab8 hello](https://github.com/Liurunda/riscv64-ucore/blob/lab8/lab8/user/hello.c) 的通过标记。
 - **额外设计**　iFAT v1 自行定义磁盘布局、保留值和定长目录项，镜像与 FAT32、uCore SFS 均不兼容。固定大小的 inode 表简化了分配和挂载校验。卷锁保护共享元数据，独立的 inode 写锁使一次系统调用中的多段写入保持连续。
+
+多级目录沿用 [uCore Lab8 的 vfs_chdir](https://github.com/Liurunda/riscv64-ucore/blob/lab8/lab8/kern/fs/vfs/vfspath.c#L91) 先查找路径再切换工作目录的思路。创建流程参考 [xv6 的 create](https://github.com/mit-pdos/xv6-riscv/blob/f5b93ef12f7159f74f80f94729ee4faabe42c360/kernel/sysfile.c#L246)，按 iFAT 的规则将 `.` 计入链接数。目录测试改写自 xv6 的 [subdir](https://github.com/mit-pdos/xv6-riscv/blob/f5b93ef12f7159f74f80f94729ee4faabe42c360/user/usertests.c#L1523) 和 [rmdot](https://github.com/mit-pdos/xv6-riscv/blob/f5b93ef12f7159f74f80f94729ee4faabe42c360/user/usertests.c#L1828)，分别使用 `sys_unlink` 删除文件名、`sys_rmdir` 删除空目录，并检查 Garret-OS 的具体错误码。
