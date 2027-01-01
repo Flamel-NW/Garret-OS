@@ -32,6 +32,9 @@ static inline i32 ioctl_dev(struct device* dev, i32 op, void* data) {
     return dev->ioctl(dev, op, data);
 }
 
+void write_dev_stdin(char c);
+void init_dev_stdin();
+void init_dev_stdout();
 void init_dev_disk();
 struct inode* init_dev_inode();
 

@@ -2,7 +2,9 @@
 
 #include "assert.h"
 #include "defs.h"
+#include "dev.h"
 #include "riscv.h"
+#include "sbi.h"
 #include "schedule.h"
 #include "stdio.h"
 #include "timer.h"
@@ -11,7 +13,9 @@
 #include "syscall.h"
 #include "proc.h"
 
-#define TICKS_NUM 100
+#define TICKS_NUM           100
+#define CONSOLE_POLL_LIMIT  16
+#define ASCII_DEL           0x7f
 
 
 static inline void print_ticks() {
@@ -49,6 +53,17 @@ static i32 page_fault_handler(struct trapframe* tf) {
     return handle_page_fault(vmm, tf->stval);
 }
 
+static void poll_console_input() {
+    // 限制每次时钟中断的读取量，避免连续输入拖延调度。
+    for (u32 i = 0; i < CONSOLE_POLL_LIMIT; i++) {
+        u64 c = sbi_console_getchar();
+        // 无输入时 SBI 返回 -1，转换为 char 前先排除非字节值。
+        if (c > UINT8_MAX)
+            break;
+        write_dev_stdin(c == ASCII_DEL ? '\b' : (char) c);
+    }
+}
+
 static void interrupt_handler(struct trapframe* tf) {
     switch (tf->scause) {
         case SCAUSE_SSI:
@@ -59,6 +74,7 @@ static void interrupt_handler(struct trapframe* tf) {
             set_next_timer();
             g_ticks++;
             run_timers();
+            poll_console_input();
             break;
         case SCAUSE_SEI:
             putstr("Supervisor external interrupt\n");

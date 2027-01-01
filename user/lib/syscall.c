@@ -40,10 +40,6 @@ i32 sys_wait(i32 pid, i32* wait_status) {
     return syscall(SYS_WAIT, pid, (u64) wait_status, 0, 0, 0);
 }
 
-i32 sys_putc(u64 c) {
-    return syscall(SYS_PUTC, c, 0, 0, 0, 0);
-}
-
 i32 sys_getpid() {
     return syscall(SYS_GETPID, 0, 0, 0, 0, 0);
 }

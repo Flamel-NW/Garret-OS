@@ -18,7 +18,6 @@
 #define SYS_MMAP            20
 #define SYS_MUNMAP          21
 #define SYS_SHMEM           22
-#define SYS_PUTC            30
 
 #define SYS_SET_PRIORITY    31
 
@@ -50,6 +49,8 @@
 #define O_TRUNC             0x00000010  // truncate file upon open
 #define O_APPEND            0x00000020  // append on each write
 
+#define FD_STDIN            0           // standard input
+#define FD_STDOUT           1           // standard output
 #define FD_AUTO             INT32_MIN   // use the first free fd
 
 /* VFS seek modes */

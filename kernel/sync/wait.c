@@ -12,7 +12,7 @@ void init_wait(struct wait* wait, struct pcb* proc) {
 void add_wait_queue(struct list* wait_queue, struct wait* wait) {
     ASSERT(list_empty(&(wait->wait_link)) && wait->proc != NULL);
     wait->wait_queue = wait_queue;
-    add_list(wait_queue, wait_queue->prev, &(wait->wait_link));
+    add_list(wait_queue->prev, wait_queue, &(wait->wait_link));
 }
 
 void del_wait_queue(struct list* wait_queue, struct wait* wait) {

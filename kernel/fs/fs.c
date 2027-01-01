@@ -10,6 +10,8 @@
 
 void init_fs() {
     init_vfs();
+    init_dev_stdin();
+    init_dev_stdout();
     init_dev_disk();
 
     i32 ret = mount_vfs_dev("disk", mount_ifat);

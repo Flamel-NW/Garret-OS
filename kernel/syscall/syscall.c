@@ -44,12 +44,6 @@ static i32 sys_getpid(u64 arg[]) {
     return g_curr_proc->pid;
 }
 
-static i32 sys_putc(u64 arg[]) {
-    i32 c = (i32) arg[0];
-    putch(c);
-    return 0;
-}
-
 static i32 sys_gettime(u64 arg[]) {
     return g_ticks * 10;
 }
@@ -137,7 +131,6 @@ static i32 (*syscalls[]) (u64 arg[]) = {
     [SYS_YIELD]         = sys_yield,
     [SYS_KILL]          = sys_kill,
     [SYS_GETPID]        = sys_getpid,
-    [SYS_PUTC]          = sys_putc,
     [SYS_GETTIME]       = sys_gettime,
     [SYS_SET_PRIORITY]  = sys_set_priority,
     [SYS_SLEEP]         = sys_sleep,

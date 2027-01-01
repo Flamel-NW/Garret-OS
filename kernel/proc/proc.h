@@ -66,6 +66,7 @@
 #define WAIT_SEM        0x00000100                  // wait kernel semaphore
 #define WAIT_CHILD      (0x00000001 | WAIT_INT)     // wait child process
 #define WAIT_TIMER      (0x00000002 | WAIT_INT)     // wait timer
+#define WAIT_KBD        (0x00000004 | WAIT_INT)     // wait keyboard input
 
 #define PROC_FLAG_EXIT  0x00000001                  // getting shutdown
 

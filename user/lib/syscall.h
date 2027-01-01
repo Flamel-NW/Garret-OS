@@ -11,7 +11,6 @@ i32 sys_yield();
 i32 sys_exit(i32 status);
 i32 sys_fork();
 i32 sys_wait(i32 pid, i32* wait_status);
-i32 sys_putc(u64 c);
 i32 sys_getpid();
 i32 sys_kill(i32 pid);
 i32 sys_gettime(void);

@@ -361,7 +361,18 @@ i32 kernel_proc(i32 (*func) (void *), void* arg, u32 clone_flag) {
 #endif
 
 static i32 user_main(void* arg) {
+    // 仅在首个用户进程启动时打开标准设备，后续 exec 保留重定向。
+    if (open_file("stdin:", O_RDONLY) != FD_STDIN) {
+        put_fm(g_curr_proc);
+        PANIC("init stdin failed.");
+    }
+    if (open_file("stdout:", O_WRONLY) != FD_STDOUT) {
+        put_fm(g_curr_proc);
+        PANIC("init stdout failed.");
+    }
+
     i32 ret = kernel_execve(TEST);
+    put_fm(g_curr_proc);
     putstr("kernel_execve returned "); put_i64(ret, 10); putch('\n');
     PANIC("user_main execve failed!");
 }
