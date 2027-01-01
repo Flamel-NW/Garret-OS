@@ -24,7 +24,8 @@ static inline bool change_bit(volatile void* base, u64 offset) {
 
 // test_bit - Atomically determine whether a bit is set
 static inline bool test_bit(volatile void* base, u64 offset) {
-    return (((*(volatile u64*) base) >> offset) & 1);
+    u64 mask = ((u64) 1) << (offset % 64);
+    return ((volatile u64*) base)[offset / 64] & mask;
 }
 
 #endif // __LIB_ATOMIC_H__
