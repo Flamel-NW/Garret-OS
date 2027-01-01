@@ -86,7 +86,7 @@ i32 vm_map(struct vm_manager* vmm, u64 addr, u64 len, u32 vm_flags, struct vm_ar
         return -E_INVAL;
 
     if (!(vma = init_vma(start, end, vm_flags)))
-        return -E_NO_DEV;
+        return -E_NO_MEM;
 
     add_vma(vmm, vma);
     if (vma_store)
