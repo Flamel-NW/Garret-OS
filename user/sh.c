@@ -26,6 +26,11 @@ struct redirect {
     const char* target;
 };
 
+struct saved_fd {
+    bool restore;
+    i32 backup;         // 负值表示重定向前该描述符已关闭
+};
+
 struct command {
     i32 argc;
     i32 num_redirects;
@@ -129,6 +134,30 @@ static i32 gettoken(struct cmd_line* cmd, char** word_store, i32* output_fd) {
     *dst = '\0';
     *word_store = word;
     return TOKEN_WORD;
+}
+
+// 接管刚分配的描述符，避免脚本、管道或备份占用原本关闭的标准流。
+// 复制期间保留已占用的低编号槽位，FD_AUTO 最多再复制三次就能避开 0 至 2。
+static i32 private_fd(i32 fd) {
+    if (fd < 0 || fd > FD_STDERR)
+        return fd;
+    i32 copy = private_fd(sys_dup(fd, FD_AUTO));
+    sys_close(fd);
+    return copy;
+}
+
+static i32 open_pipe(i32 fds[2]) {
+    i32 ret = sys_pipe(fds);
+    if (ret)
+        return ret;
+    for (i32 i = 0; i < 2; i++) {
+        fds[i] = private_fd(fds[i]);
+        if (fds[i] < 0) {
+            sys_close(fds[1 - i]);
+            return fds[i];
+        }
+    }
+    return 0;
 }
 
 // sys_dup 要求目标槽位空闲。复制标准描述符时仍保留源描述符。
@@ -235,16 +264,23 @@ static i32 parse_pipeline(char* line, struct command* cmds, const char** argv) {
     return count;
 }
 
-static i32 redirect_fd(const struct redirect* redirect, i32* saved) {
+static i32 redirect_fd(const struct redirect* redirect, struct saved_fd* saved) {
     i32 fd = redirect->fd;
     if (saved) {
-        saved[fd] = sys_dup(fd, FD_AUTO);
-        if (saved[fd] < 0)
-            return saved[fd];
+        // fd 一定在 0 至 2 之间，FD_AUTO 返回 -E_INVAL 表示源描述符未打开。
+        i32 backup = private_fd(sys_dup(fd, FD_AUTO));
+        if (backup < 0 && backup != -E_INVAL)
+            return backup;
+        saved[fd] = (struct saved_fd) { .restore = true, .backup = backup };
     }
 
-    if (redirect->op == TOKEN_DUP)
-        return copy_fd(redirect->target[0] - '0', fd);
+    if (redirect->op == TOKEN_DUP) {
+        // 源流可能已关闭，先确认它有效，避免 2>&1 失败时连诊断也丢失。
+        i32 source = redirect->target[0] - '0';
+        struct stat stat;
+        i32 ret = sys_fstat(source, &stat);
+        return ret ? ret : copy_fd(source, fd);
+    }
 
     // fork 和 dup 后偏移独立，两个输出都使用追加写。只有 > 在打开时截断。
     u32 flags = fd == FD_STDIN ? O_RDONLY : O_WRONLY | O_CREATE | O_APPEND;
@@ -255,7 +291,7 @@ static i32 redirect_fd(const struct redirect* redirect, i32* saved) {
 }
 
 // 输出按出现顺序处理，2>&1 复制此时的标准输出，之后改写 1 不影响 2。
-static i32 apply_redirects(const struct command* command, i32* saved) {
+static i32 apply_redirects(const struct command* command, struct saved_fd* saved) {
     const struct redirect* early_input = NULL;
     i32 input_error = 0;
     for (i32 i = 0; i < command->num_redirects; i++) {
@@ -283,7 +319,7 @@ static i32 apply_redirects(const struct command* command, i32* saved) {
 
 static i32 run_cd(const struct command* command) {
     // 独立的 cd 在父 Shell 内执行。重定向或切换目录中途失败也要恢复原描述符。
-    i32 saved[] = { -1, -1, -1 };
+    struct saved_fd saved[FD_STDERR + 1] = { 0 };
     i32 ret = apply_redirects(command, saved);
     if (!ret) {
         if (command->argc > 2) {
@@ -298,11 +334,16 @@ static i32 run_cd(const struct command* command) {
     }
 
     for (i32 fd = FD_STDIN; fd <= FD_STDERR; fd++) {
-        if (saved[fd] >= 0) {
-            i32 error = move_fd(saved[fd], fd);
-            if (error && !ret)
-                ret = error;
+        if (!saved[fd].restore)
+            continue;
+        if (saved[fd].backup < 0) {
+            // 打开目标失败时该槽位可能仍然空闲。
+            sys_close(fd);
+            continue;
         }
+        i32 error = move_fd(saved[fd].backup, fd);
+        if (error && !ret)
+            ret = error;
     }
     return ret;
 }
@@ -382,7 +423,7 @@ static i32 run_pipeline(const struct command* cmds, i32 count) {
     while (started < count) {
         i32 fds[2] = { -1, -1 };
         if (started + 1 < count) {
-            ret = sys_pipe(fds);
+            ret = open_pipe(fds);
             if (ret) {
                 report_file_error("sh: pipe failed", NULL, ret);
                 break;
@@ -451,7 +492,7 @@ static i32 open_script(const char* path, bool* interactive, u64* remaining) {
     if (!path && (*interactive || type == S_IFIFO))
         return FD_STDIN;
 
-    i32 fd = path ? sys_open(path, O_RDONLY) : sys_dup(FD_STDIN, FD_AUTO);
+    i32 fd = private_fd(path ? sys_open(path, O_RDONLY) : sys_dup(FD_STDIN, FD_AUTO));
     if (fd < 0) {
         if (path)
             report_file_error("sh: cannot redirect ", path, fd);
@@ -475,7 +516,7 @@ static i32 open_script(const char* path, bool* interactive, u64* remaining) {
     // 避免嵌套 sh 重读脚本或抢走外层交互 Shell 的下一行。
     if (!path || type == S_IFCHR) {
         i32 fds[2];
-        ret = sys_pipe(fds);
+        ret = open_pipe(fds);
         if (!ret) {
             sys_close(fds[1]);
             ret = move_fd(fds[0], FD_STDIN);
