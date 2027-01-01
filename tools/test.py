@@ -19,6 +19,7 @@ CASES = (
     "sleep", "sleepkill", "priority", "matrix", "divzero", "faultread",
     "faultreadkernel", "testbss", "filetest", "dirtest", "seektest", "trunctest",
     "duptest", "unlinktest", "fulltest", "linktest", "symlinktest", "sh", "persist",
+    "unmount",
 )
 
 # 对照 RISC-V uCore Lab8 tools/grade.sh 的 default_check，使用本项目的自测标记。
@@ -315,8 +316,8 @@ def run_qemu(name, build, log, timeout, commands=SHELL, *, stop_at_prompt=False)
 
 
 def run_case(name, build, log, timeout):
-    # 每个用例只准备一次磁盘。persist 的各轮之间不清理、不重新构建。
-    program = "sh" if name == "persist" else name
+    # 每个用例只准备一次磁盘。各轮之间不清理、不重新构建。
+    program = {"persist": "sh", "unmount": "filetest"}.get(name, name)
     mode = "all" if program == "sh" else "single"
     (build / "disk.img").unlink(missing_ok=True)
     result = subprocess.run(["make", "-s", "Garret-OS", f"TEST={program}", f"USER_MODE={mode}",
@@ -325,23 +326,29 @@ def run_case(name, build, log, timeout):
     if result.returncode:
         raise RuntimeError(f"构建失败（退出码 {result.returncode}）")
 
-    if name != "persist":
-        run_qemu(program, build, log, timeout)
-        return
-
-    for i, (stage, stop_at_prompt, commands) in enumerate(PERSIST, 1):
-        label = f"第 {i} 次启动（{stage}）"
+    def boot(label, **options):
         log.write(f"\n=== {label} ===\n".encode())
         try:
-            run_qemu(program, build, log, timeout, commands, stop_at_prompt=stop_at_prompt)
+            run_qemu(program, build, log, timeout, **options)
         except (RuntimeError, OSError) as error:
             raise RuntimeError(f"{label} {error}") from error
+
+    if name == "persist":
+        for i, (stage, stop_at_prompt, commands) in enumerate(PERSIST, 1):
+            boot(f"第 {i} 次启动（{stage}）", commands=commands, stop_at_prompt=stop_at_prompt)
+    elif name == "unmount":
+        # 额外设计：filetest 在 fsync 后删除文件，只有卸载能写回这次删除的元数据。
+        boot("独立运行 filetest，删除 filetest.tmp 后正常卸载")
+        boot("重启同一卷，由 filetest 检查 filetest.tmp 不存在")
+    else:
+        run_qemu(program, build, log, timeout)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cases", nargs="*",
-                        help="用例名，默认全部运行。sh 检查 Shell 交互，persist 检查跨重启持久化")
+                        help="用例名，默认全部运行。sh 检查 Shell 交互，persist 检查跨重启持久化，"
+                             "unmount 检查卸载写回")
     parser.add_argument("--list", action="store_true", help="列出可选用例")
     parser.add_argument("--timeout", type=int, default=90, help="每次启动、Shell 命令或退出的超时秒数")
     args = parser.parse_args()
