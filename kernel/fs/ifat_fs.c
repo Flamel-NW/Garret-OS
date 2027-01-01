@@ -237,6 +237,10 @@ static i32 sync_ifat(struct fs* fs) {
     i32 ret = io_ifat_blocks_nolock(ifat, table, IFAT_BLOCK_INODE_TABLE, num_blocks, true);
     if (copy)
         free_pages(copy, num_blocks);
+
+    // 在卷锁内等数据、目录项和两张表一起落盘，再允许下一次修改。
+    if (!ret)
+        ret = ifat->dev->ioctl ? ioctl_dev(ifat->dev, IOCTL_FLUSH, NULL) : -E_NA_DEV;
     up(&ifat->sem);
 
     return ret;

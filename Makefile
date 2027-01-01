@@ -20,13 +20,12 @@ LD_FLAGS += --gc-sections  # 配合-ffunction-sections -fdata-sections, 不连�
 
 QEMU := qemu-system-riscv64
 
-QEMU_FLAGS := -machine virt -nographic 
+QEMU_FLAGS := -machine virt -nographic -global virtio-mmio.force-legacy=false
 QEMU_DEBUG_FLAGS := -s -S -monitor telnet:127.0.0.1:1235,server,nowait
 
 TARGET := Garret-OS
 
 PYTHON ?= python3
-IFAT_IMAGE := ifat.img
 
 INCLUDE := -I lib \
 		   -I kernel/lib \
@@ -54,14 +53,21 @@ BOOT := $(TEST)
 USER_MODE ?= $(or $(word 2,$(LAST_CONFIG)),single)
 ifeq ($(USER_MODE),all)
 UBINS := $(addprefix user/,$(addsuffix .out,$(UPROGS)))
+DISK_IMAGE ?= disk.img
 else
 UBINS := user/$(BOOT).out
+DISK_IMAGE ?= disk-$(BOOT).img
 endif
+ifeq ($(abspath $(DISK_IMAGE)),$(abspath ifat.img))
+$(error ifat.img 是构建时生成的初始镜像，请为 DISK_IMAGE 选择其他路径)
+endif
+QEMU_FLAGS += -drive file=$(DISK_IMAGE),if=none,format=raw,id=disk0,cache=writeback,werror=report
+QEMU_FLAGS += -device virtio-blk-device,drive=disk0,bus=virtio-mmio-bus.0
 CONFIG := $(BOOT) $(USER_MODE) $(UBINS)
 CHECK_BOOT = $(if $(and $(filter 1,$(words $(BOOT))),$(filter $(UPROGS),$(BOOT))),,\
                   $(error Invalid user program: $(BOOT)))
 
-.PHONY: clean qemu debug test user-programs
+.PHONY: clean qemu debug test user-programs reset-disk
 
 # build-sh 和 build-all 打包全部用户程序，其他 build-* 只打包指定程序。
 build-all: TEST := hello
@@ -74,9 +80,9 @@ build-%:
 	$(V)sed -i -E "s#target modules add user/[^\" ]+\\.out#target modules add user/$(BOOT).out#g" .vscode/launch.json
 	$(V)sed -i -E "s#target modules load --file user/[^\" ]+\\.out --slide 0x0#target modules load --file user/$(BOOT).out --slide 0x0#g" .vscode/launch.json
 
-$(TARGET) : $(OBJS) $(IFAT_IMAGE) kernel.ld
-	$(LD) $(LD_FLAGS) $(LD_SCRIPT) -o $@ $(OBJS) \
-		--format=binary $(IFAT_IMAGE) --format=default
+# 磁盘独立于内核，QEMU 写入镜像不会触发重新链接。
+$(TARGET) : $(OBJS) kernel.ld | $(DISK_IMAGE)
+	$(LD) $(LD_FLAGS) $(LD_SCRIPT) -o $@ $(OBJS)
 
 $(OBJS): Makefile
 # 内核用 fence.i 同步新写入的指令，共享库保持用户程序的指令集要求。
@@ -101,8 +107,21 @@ user-programs: $(filter lib/%.o,$(OBJS))
 # 空配方让 make 在子 make 返回后重新检查各 ELF 的时间戳。
 $(UBINS): user-programs ;
 
-$(IFAT_IMAGE) : tools/mkifat.py $(UBINS) $(USER_CONFIG) Makefile
+ifat.img : tools/mkifat.py $(UBINS) $(USER_CONFIG) Makefile
 	$(V)$(PYTHON) $< $@ $(UBINS)
+
+# ifat.img 仅用作初始镜像。全程序模式共用一块持久盘，单程序模式按程序隔离。
+# clean、build-* 和用户 ELF 更新都保留已有卷，避免误删运行时创建的文件。
+$(DISK_IMAGE) : ifat.img
+	@if test -e "$@"; then \
+		echo "保留已有磁盘 $@。使用新用户程序可另选 DISK_IMAGE，或执行 make reset-disk 备份并重建。"; \
+	else \
+		cp -n "$<" "$@"; \
+	fi
+
+# 显式重建当前配置的磁盘，先保留原卷的编号备份。
+reset-disk : ifat.img
+	cp --backup=numbered "$<" "$(DISK_IMAGE)"
 
 qemu : $(TARGET)
 	$(QEMU) $(QEMU_FLAGS) \
@@ -118,7 +137,7 @@ debug : $(TARGET)
 
 clean :
 	$(V)$(MAKE) -C user clean
-	rm -f $(OBJS) $(OBJS:.o=.d) $(TARGET) $(IFAT_IMAGE) $(USER_CONFIG)
+	rm -f $(OBJS) $(OBJS:.o=.d) $(TARGET) ifat.img
 
 %.o : %.c
 	$(CC) $(CFLAGS) $(INCLUDE) -o $@ -c $<

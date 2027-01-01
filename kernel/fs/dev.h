@@ -3,6 +3,8 @@
 
 #include "defs.h"
 
+#define IOCTL_FLUSH     1       // 等待此前的块设备写入持久化
+
 struct inode;
 struct iobuf;
 

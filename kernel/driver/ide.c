@@ -3,15 +3,16 @@
 #include "assert.h"
 #include "errno.h"
 #include "ramdisk.h"
+#include "virtio_disk.h"
 
 
 static struct ide_device g_ide_devices[MAX_IDE];
 
 void init_ide() {
-    init_ramdisk(DEV_SWAP, &g_ide_devices[DEV_SWAP]);
+    init_ramdisk(&g_ide_devices[DEV_SWAP]);
     ASSERT(check_ide_device(DEV_SWAP));
 
-    init_ramdisk(DEV_DISK, &g_ide_devices[DEV_DISK]);
+    init_virtio_disk(&g_ide_devices[DEV_DISK]);
     ASSERT(check_ide_device(DEV_DISK));
 }
 

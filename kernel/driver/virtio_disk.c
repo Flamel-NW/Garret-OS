@@ -37,6 +37,9 @@
 #define VIRTIO_STATUS_FEATURES_OK   8
 #define VIRTIO_STATUS_FAILED        128
 
+#define VIRTIO_INTR_USED            1
+#define VIRTIO_INTR_CONFIG          2
+
 #define VIRTIO_BLK_F_RO             (1U << 5)
 #define VIRTIO_BLK_F_FLUSH          (1U << 9)
 #define VIRTIO_F_VERSION_1          (1U << 0)   // 高 32 位的第 0 位
@@ -92,7 +95,6 @@ static struct virtq_avail g_avail;
 static volatile struct virtq_used g_used;
 static struct virtio_blk_req g_req;
 static volatile u8 g_status;
-static bool g_has_flush;
 
 // MMIO 与普通内存可能乱序。除编译器屏障外，fence 还须覆盖设备 I/O。
 static inline void virtio_fence() {
@@ -163,14 +165,15 @@ static i32 virtio_request(struct ide_device* dev, u32 type, u64 sector, u64 buf,
     }
     virtio_fence();
     u32 pending = read_virtio_reg(VIRTIO_INTR_STATUS);
-    if (pending)
-        write_virtio_reg(VIRTIO_INTR_ACK, pending);
-
-    if (g_used.idx != g_avail.idx || g_used.ring[slot].id != 0) {
+    // 已挂载的 iFAT 按启动容量寻址，不支持运行时更换磁盘或调整容量。
+    if ((pending & VIRTIO_INTR_CONFIG) || g_used.idx != g_avail.idx || g_used.ring[slot].id != 0) {
         dev->is_valid = false;
         reset_virtio_disk();
         return -E_UNSPECIFIED;
     }
+    if (pending & VIRTIO_INTR_USED)
+        write_virtio_reg(VIRTIO_INTR_ACK, VIRTIO_INTR_USED);
+
     if (g_status == VIRTIO_BLK_S_UNSUPP)
         return -E_UNIMP;
     u32 expected = 1 + (type == VIRTIO_BLK_T_IN ? g_desc[1].len : 0);
@@ -188,8 +191,7 @@ static i32 virtio_write_sects(struct ide_device* dev, const void* src, u32 dst_s
 }
 
 static i32 virtio_flush(struct ide_device* dev) {
-    // 未协商 FLUSH 和 CONFIG_WCE 时，规范要求设备按直写方式工作。
-    return g_has_flush ? virtio_request(dev, VIRTIO_BLK_T_FLUSH, 0, 0, 0) : 0;
+    return virtio_request(dev, VIRTIO_BLK_T_FLUSH, 0, 0, 0);
 }
 
 static u64 read_virtio_capacity() {
@@ -225,15 +227,16 @@ void init_virtio_disk(struct ide_device* dev) {
     write_virtio_reg(VIRTIO_DEVICE_FEATURES_SEL, 0);
     u32 features = read_virtio_reg(VIRTIO_DEVICE_FEATURES);
     write_virtio_reg(VIRTIO_DEVICE_FEATURES_SEL, 1);
-    if ((features & VIRTIO_BLK_F_RO) || !(read_virtio_reg(VIRTIO_DEVICE_FEATURES) & VIRTIO_F_VERSION_1)) {
+    // 未提供 FLUSH 的设备不保证完成的写入已持久化（VirtIO 1.2 §5.2.6.2）。
+    if ((features & VIRTIO_BLK_F_RO) || !(features & VIRTIO_BLK_F_FLUSH) ||
+            !(read_virtio_reg(VIRTIO_DEVICE_FEATURES) & VIRTIO_F_VERSION_1)) {
         write_virtio_reg(VIRTIO_STATUS, status | VIRTIO_STATUS_FAILED);
-        PANIC("VirtIO disk requires a writable VirtIO 1 device.");
+        PANIC("VirtIO disk requires a writable VirtIO 1 device with FLUSH.");
     }
 
-    // 仅接受 VERSION_1 和可选的 FLUSH，使用普通分离式队列。
-    g_has_flush = (features & VIRTIO_BLK_F_FLUSH) != 0;
+    // 仅接受 VERSION_1 和 FLUSH，使用普通分离式队列。
     write_virtio_reg(VIRTIO_DRIVER_FEATURES_SEL, 0);
-    write_virtio_reg(VIRTIO_DRIVER_FEATURES, features & VIRTIO_BLK_F_FLUSH);
+    write_virtio_reg(VIRTIO_DRIVER_FEATURES, VIRTIO_BLK_F_FLUSH);
     write_virtio_reg(VIRTIO_DRIVER_FEATURES_SEL, 1);
     write_virtio_reg(VIRTIO_DRIVER_FEATURES, VIRTIO_F_VERSION_1);
     status |= VIRTIO_STATUS_FEATURES_OK;
@@ -270,6 +273,5 @@ void init_virtio_disk(struct ide_device* dev) {
     dev->write_sects = virtio_write_sects;
     dev->flush = virtio_flush;
     dev->is_valid = true;
-    putstr("VirtIO disk: "); put_u64(dev->num_sects, 10);
-    putstr(g_has_flush ? " sectors, flush enabled.\n" : " sectors, write through.\n");
+    putstr("VirtIO disk: "); put_u64(dev->num_sects, 10); putstr(" sectors, flush enabled.\n");
 }

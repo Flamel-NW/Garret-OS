@@ -247,11 +247,17 @@ def check_program(name, pid, output, build):
 def run_case(name, build, log, timeout):
     # 和 build-* 使用相同的启动程序和打包模式，在临时目录内增量构建。
     mode = "all" if name == "sh" else "single"
-    result = subprocess.run(["make", "-s", "Garret-OS", f"TEST={name}", f"USER_MODE={mode}"],
+    # 同一用例也可能连续运行多次。只清理临时副本的运行盘，每次都从初始镜像启动。
+    (build / "disk.img").unlink(missing_ok=True)
+    result = subprocess.run(["make", "-s", "Garret-OS", f"TEST={name}", f"USER_MODE={mode}",
+                             "DISK_IMAGE=disk.img"],
                             cwd=build, stdout=log, stderr=subprocess.STDOUT)
     if result.returncode:
         raise RuntimeError(f"构建失败（退出码 {result.returncode}）")
     cmd = ["qemu-system-riscv64", "-machine", "virt", "-nographic", "-monitor", "none",
+           "-global", "virtio-mmio.force-legacy=false",
+           "-drive", "file=disk.img,if=none,format=raw,id=disk0,cache=writeback,werror=report",
+           "-device", "virtio-blk-device,drive=disk0,bus=virtio-mmio-bus.0",
            "-kernel", "Garret-OS"]
     with subprocess.Popen(cmd, cwd=build, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT) as proc:

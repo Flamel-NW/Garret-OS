@@ -8,3 +8,6 @@ study/
 /user/*.out
 /Garret-OS
 /ifat.img
+/disk.img
+/disk-*.img
+/disk*.img.~*~

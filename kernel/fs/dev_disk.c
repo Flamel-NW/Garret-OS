@@ -91,7 +91,13 @@ static i32 disk_io(struct device* dev, struct iobuf* iob, bool write) {
 }
 
 static i32 disk_ioctl(struct device* dev, i32 op, void* data) {
-    return -E_UNIMP;
+    if (op != IOCTL_FLUSH)
+        return -E_UNIMP;
+
+    down(&g_disk_sem);
+    i32 ret = flush_ide_device(DEV_DISK);
+    up(&g_disk_sem);
+    return ret;
 }
 
 static void init_disk_device(struct device* dev) {

@@ -3,6 +3,6 @@
 
 #include "ide.h"
 
-void init_ramdisk(u32 dev_id, struct ide_device* dev);
+void init_ramdisk(struct ide_device* dev);
 
 #endif // __KERNEL_DRIVER_RAMDISK_H__
