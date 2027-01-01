@@ -39,10 +39,13 @@ struct command {
 };
 
 // 读到一行返回 1，正常结束返回 0，读失败保留错误码。
-static i32 readline(i32 fd, u64* remaining, const char* prompt, char** line_store) {
+static i32 readline(i32 fd, u64* remaining, i32 echo_fd, char** line_store) {
     static char buf[SH_BUF_SIZE];
-    if (prompt)
-        puterr(prompt);
+    if (echo_fd >= 0) {
+        i32 ret = write_all(echo_fd, "$ ", 2);
+        if (ret)
+            return ret;
+    }
 
     u64 len = 0;
     while (true) {
@@ -61,22 +64,26 @@ static i32 readline(i32 fd, u64* remaining, const char* prompt, char** line_stor
             (*remaining)--;
 
         if (c == '\n' || c == '\r' || c == ASCII_ETX) {
-            if (prompt)
-                puterr("\n");
+            if (echo_fd >= 0) {
+                ret = write_all(echo_fd, "\n", 1);
+                if (ret)
+                    return ret;
+            }
             if (c == ASCII_ETX)
                 return 0;
             break;
         }
         if (c == '\b' && len) {
             len--;
-            if (prompt)
-                puterr("\b \b");
-        }
-        else if ((c >= ' ' || c == '\t') && len < sizeof(buf) - 1) {
+            if (echo_fd >= 0)
+                ret = write_all(echo_fd, "\b \b", 3);
+        } else if ((c >= ' ' || c == '\t') && len < sizeof(buf) - 1) {
             buf[len++] = (char) c;
-            if (prompt)
-                write_all(FD_STDERR, &c, 1);
+            if (echo_fd >= 0)
+                ret = write_all(echo_fd, &c, 1);
         }
+        if (ret < 0)
+            return ret;
     }
     buf[len] = '\0';
     *line_store = buf;
@@ -540,13 +547,19 @@ i32 main(i32 argc, char* argv[]) {
     if (fd < 0)
         return fd;
 
-    const char* prompt = interactive ? "$ " : NULL;
+    // 提示符和按键回显只送到终端，命令诊断仍由标准错误重定向。
+    i32 echo_fd = -1;
+    if (interactive) {
+        echo_fd = private_fd(sys_open("stdout:", O_WRONLY));
+        if (echo_fd < 0)
+            return report_file_error("sh: cannot open terminal", NULL, echo_fd);
+    }
     i32 status = 0;
     char* next = NULL;
     while (true) {
         char* line = next;
         if (!line) {
-            i32 ret = readline(fd, &remaining, prompt, &line);
+            i32 ret = readline(fd, &remaining, echo_fd, &line);
             if (ret <= 0) {
                 if (ret < 0 || interactive)
                     status = ret;
@@ -568,6 +581,8 @@ i32 main(i32 argc, char* argv[]) {
         // 失败后仍可执行下一条命令。脚本以最后一条非空命令的状态退出。
         status = count < 0 ? count : run_pipeline(cmds, count);
     }
+    if (echo_fd >= 0)
+        sys_close(echo_fd);
     if (fd != FD_STDIN)
         sys_close(fd);
     return status;
