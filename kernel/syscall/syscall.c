@@ -141,13 +141,19 @@ static i64 sys_unlink(u64 arg[]) {
 static i64 sys_link(u64 arg[]) {
     const char* user_old_path = (const char*) arg[0];
     const char* user_new_path = (const char*) arg[1];
-    return do_link(user_old_path, user_new_path, false);
+    return do_paths(user_old_path, user_new_path, link_vfs_file);
 }
 
 static i64 sys_symlink(u64 arg[]) {
     const char* user_target = (const char*) arg[0];
     const char* user_path = (const char*) arg[1];
-    return do_link(user_target, user_path, true);
+    return do_paths(user_target, user_path, symlink_vfs_file);
+}
+
+static i64 sys_rename(u64 arg[]) {
+    const char* user_old_path = (const char*) arg[0];
+    const char* user_new_path = (const char*) arg[1];
+    return do_paths(user_old_path, user_new_path, rename_vfs_file);
 }
 
 static i64 sys_readlink(u64 arg[]) {
@@ -202,6 +208,7 @@ static i64 (*syscalls[]) (u64 arg[]) = {
     [SYS_MKDIR]         = sys_mkdir,
     [SYS_RMDIR]         = sys_rmdir,
     [SYS_GET_DIR_ENTRY] = sys_get_dir_entry,
+    [SYS_RENAME]        = sys_rename,
     [SYS_DUP]           = sys_dup,
     [SYS_PIPE]          = sys_pipe,
 };

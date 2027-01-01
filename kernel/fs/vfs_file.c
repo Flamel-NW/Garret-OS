@@ -130,7 +130,7 @@ i32 link_vfs_file(char* old_path, char* new_path) {
     return ret;
 }
 
-i32 symlink_vfs_file(const char* target, char* path) {
+i32 symlink_vfs_file(char* target, char* path) {
     if (!target || !*target)
         return -E_INVAL;
 
@@ -148,6 +148,33 @@ i32 symlink_vfs_file(const char* target, char* path) {
         ret = symlink_inode(dir, name, target);
 
     dec_inode_ref_count(dir);
+    return ret;
+}
+
+i32 rename_vfs_file(char* old_path, char* new_path) {
+    // 两边都只解析到父目录，移动软链接时保留其目标文本。
+    struct inode* old_dir;
+    char* old_name;
+    i32 ret = lookup_parent(old_path, &old_dir, &old_name);
+    if (ret)
+        return ret;
+
+    struct inode* new_dir;
+    char* new_name;
+    ret = lookup_parent(new_path, &new_dir, &new_name);
+    if (!ret) {
+        if (!strcmp(old_name, ".") || !strcmp(old_name, "..") ||
+                !strcmp(new_name, ".") || !strcmp(new_name, ".."))
+            ret = -E_INVAL;
+        else if (!old_dir->fs || old_dir->fs != new_dir->fs)
+            ret = -E_XDEV;
+        else if (!old_dir->ops->rename)
+            ret = -E_UNIMP;
+        else
+            ret = rename_inode(old_dir, old_name, new_dir, new_name);
+        dec_inode_ref_count(new_dir);
+    }
+    dec_inode_ref_count(old_dir);
     return ret;
 }
 

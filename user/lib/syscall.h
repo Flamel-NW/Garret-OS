@@ -33,6 +33,7 @@ i32 sys_getcwd(char* buf, u64 len);
 i32 sys_mkdir(const char* path);
 i32 sys_rmdir(const char* path);
 i32 sys_unlink(const char* path);
+i32 sys_rename(const char* old_path, const char* new_path);
 i32 sys_link(const char* old_path, const char* new_path);
 i32 sys_symlink(const char* target, const char* path);
 // 返回实际复制的字节数，缓冲区不足时截短，不追加 '\0'。

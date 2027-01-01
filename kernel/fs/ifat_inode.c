@@ -29,6 +29,8 @@ static i32 ifat_rmdir(struct inode* node, const char* name);
 static i32 ifat_link(struct inode* node, const char* name, struct inode* target);
 static i32 ifat_symlink(struct inode* node, const char* name, const char* target);
 static i32 ifat_unlink(struct inode* node, const char* name);
+static i32 ifat_rename(struct inode* old_dir, const char* old_name,
+        struct inode* new_dir, const char* new_name);
 static i32 ifat_get_path(struct inode* node, struct iobuf* iob);
 
 
@@ -70,6 +72,7 @@ static const struct inode_ops g_ifat_dir_ops = {
     .create = ifat_create,
     .mkdir = ifat_mkdir,
     .rmdir = ifat_rmdir,
+    .rename = ifat_rename,
     .link = ifat_link,
     .symlink = ifat_symlink,
     .unlink = ifat_unlink,
@@ -1003,6 +1006,139 @@ static i32 del_ifat_dir_entry_nolock(struct ifat_fs* ifat, struct ifat_inode* in
         WARN("failed to restore iFAT directory entries.");
         return -E_UNSPECIFIED;
     }
+    return ret;
+}
+
+// 从新父目录沿 ".." 向上找，不能把目录移进自己或自己的后代。
+static i32 check_ifat_parent_nolock(struct ifat_fs* ifat, u32 ino, u32 parent) {
+    for (u32 depth = 0; depth < IFAT_INODE_COUNT; depth++) {
+        if (parent == ino)
+            return -E_INVAL;
+        if (parent == IFAT_ROOT_INO)
+            return 0;
+        struct ifat_inode dir = { .ino = parent, .disk_inode = &ifat->inode_table[parent] };
+        struct ifat_disk_entry entry;
+        i32 ret = read_ifat_dir_entry_nolock(ifat, &dir, 1, &entry);
+        if (ret)
+            return ret;
+        parent = entry.ino;
+    }
+    return -E_INVAL;
+}
+
+static i32 set_ifat_parent_nolock(struct ifat_fs* ifat, u32 ino, u32 parent) {
+    struct ifat_inode dir = { .ino = ino, .disk_inode = &ifat->inode_table[ino] };
+    struct ifat_disk_entry entry = { .ino = parent, .name = ".." };
+    struct iobuf iob;
+    init_iobuf(&iob, &entry, sizeof(entry), sizeof(entry));
+    i32 ret = io_ifat_inode_nolock(ifat, &dir, &iob, true);
+    if (ret)
+        return ret;
+    return iob.remaining ? -E_UNSPECIFIED : 0;
+}
+
+// 卷锁覆盖两次查找、目录项修改和回滚。被替换的文件须在解锁后释放引用。
+static i32 rename_ifat_entry_nolock(struct inode* old_dir, const char* old_name,
+        struct inode* new_dir, const char* new_name, struct inode** replaced) {
+    struct ifat_fs* ifat = fs2ifat(old_dir->fs);
+    struct ifat_inode* from = inode2ifat(old_dir);
+    struct ifat_inode* to = inode2ifat(new_dir);
+    u32 ino, target;
+    u64 index, dest;
+    i32 ret = lookup_ifat_dir_entry_nolock(ifat, from, old_name, &ino, &index);
+    if (ret)
+        return ret;
+    if (index < 2 || ino == IFAT_ROOT_INO)
+        return -E_INVAL;
+
+    ret = lookup_ifat_dir_entry_nolock(ifat, to, new_name, &target, &dest);
+    if (ret && ret != -E_NOENT)
+        return ret;
+    bool exists = !ret;
+    struct ifat_disk_inode* source = &ifat->inode_table[ino];
+    bool move_dir = source->type == S_IFDIR && from != to;
+    if (exists) {
+        if (dest < 2)
+            return -E_INVAL;
+        if (target == ino)
+            return 0;
+        // 不覆盖目录，保留其内容以及打开的目录和工作目录引用。
+        if (ifat->inode_table[target].type == S_IFDIR)
+            return -E_IS_DIR;
+        if (source->type == S_IFDIR)
+            return -E_NOT_DIR;
+        ret = load_ifat_inode_nolock(old_dir->fs, target, replaced);
+        if (ret)
+            return ret;
+    } else if (from == to) {
+        // 同目录内改名复用原槽位，磁盘已满时也不需要新块。
+        ret = write_ifat_dir_entry_nolock(ifat, from, index, new_name, ino);
+        if (ret && write_ifat_dir_entry_nolock(ifat, from, index, old_name, ino)) {
+            WARN("failed to restore iFAT source entry.");
+            return -E_UNSPECIFIED;
+        }
+        return ret;
+    } else if (move_dir) {
+        ret = check_ifat_parent_nolock(ifat, ino, to->ino);
+        if (ret)
+            return ret;
+        if (from->disk_inode->nlinks <= 2)
+            return -E_INVAL;
+    }
+
+    u64 old_size = to->disk_inode->size;
+    if (exists)
+        ret = write_ifat_dir_entry_nolock(ifat, to, dest, new_name, ino);
+    else
+        ret = append_ifat_dir_entry_nolock(new_dir, new_name, ino, NULL);
+    bool update_parent = !ret && move_dir;
+    if (update_parent)
+        ret = set_ifat_parent_nolock(ifat, ino, to->ino);
+    if (!ret) {
+        // 同目录覆盖时新名可能正好是末项。删除旧名前暂计两个名称，
+        // 让删除逻辑能校验并搬移末项，成功和回滚都恢复原计数。
+        bool count_link = from == to && source->nlinks < UINT16_MAX;
+        if (count_link)
+            source->nlinks++;
+        ret = del_ifat_dir_entry_nolock(ifat, from, index, old_name, ino);
+        if (count_link)
+            source->nlinks--;
+    }
+    if (ret) {
+        bool failed = update_parent && set_ifat_parent_nolock(ifat, ino, from->ino);
+        if (exists) {
+            if (write_ifat_dir_entry_nolock(ifat, to, dest, new_name, target))
+                failed = true;
+        } else if (to->disk_inode->size > old_size) {
+            u64 keep = roundup(old_size, IFAT_BLOCK_SIZE) / IFAT_BLOCK_SIZE;
+            free_ifat_chain_nolock(ifat, to, keep);
+            to->disk_inode->size = old_size;
+        }
+        if (failed) {
+            WARN("failed to restore iFAT rename.");
+            return -E_UNSPECIFIED;
+        }
+        return ret;
+    }
+
+    if (exists)
+        ifat->inode_table[target].nlinks--;
+    if (move_dir) {
+        from->disk_inode->nlinks--;
+        to->disk_inode->nlinks++;
+    }
+    return 0;
+}
+
+static i32 ifat_rename(struct inode* old_dir, const char* old_name,
+        struct inode* new_dir, const char* new_name) {
+    struct ifat_fs* ifat = fs2ifat(old_dir->fs);
+    struct inode* replaced = NULL;
+    down(&ifat->sem);
+    i32 ret = rename_ifat_entry_nolock(old_dir, old_name, new_dir, new_name, &replaced);
+    up(&ifat->sem);
+    if (replaced)
+        dec_inode_ref_count(replaced);
     return ret;
 }
 

@@ -95,9 +95,9 @@ i32 do_pipe(i32 user_fds[2]) {
     return 0;
 }
 
-i32 do_link(const char* user_target, const char* user_path, bool symbolic) {
+i32 do_paths(const char* user_target, const char* user_path, i32 (*op)(char*, char*)) {
     struct vm_manager* vmm = g_curr_proc->vmm;
-    if (!vmm || !user_target || !user_path)
+    if (!vmm || !user_target || !user_path || !op)
         return -E_INVAL;
 
     struct page* target_page = alloc_page();
@@ -118,7 +118,7 @@ i32 do_link(const char* user_target, const char* user_path, bool symbolic) {
     unlock_vmm(vmm);
 
     if (!ret)
-        ret = symbolic ? symlink_vfs_file(target, path) : link_vfs_file(target, path);
+        ret = op(target, path);
     free_page(path_page);
     free_page(target_page);
     return ret;

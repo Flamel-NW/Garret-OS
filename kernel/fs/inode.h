@@ -46,6 +46,8 @@ struct inode_ops {
     i32 (*link) (struct inode* node, const char* name, struct inode* target);
     i32 (*symlink) (struct inode* node, const char* name, const char* target);
     i32 (*unlink) (struct inode* node, const char* name);
+    i32 (*rename) (struct inode* old_dir, const char* old_name,
+                   struct inode* new_dir, const char* new_name);
     i32 (*lookup) (struct inode* node, char* path, struct inode** node_store);
 
     i32 (*ioctl) (struct inode* node, i32 op, void* data);
@@ -209,6 +211,14 @@ static inline i32 unlink_inode(struct inode* node, const char* name) {
     check_inode(node);
     ASSERT(node->ops->unlink != NULL);
     return node->ops->unlink(node, name);
+}
+
+static inline i32 rename_inode(struct inode* old_dir, const char* old_name,
+        struct inode* new_dir, const char* new_name) {
+    check_inode(old_dir);
+    check_inode(new_dir);
+    ASSERT(old_dir->ops->rename != NULL);
+    return old_dir->ops->rename(old_dir, old_name, new_dir, new_name);
 }
 
 static inline i32 lookup_inode(struct inode* node, char* path, struct inode** node_store) {
