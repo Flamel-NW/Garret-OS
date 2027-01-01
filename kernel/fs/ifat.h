@@ -85,6 +85,9 @@ i32 mount_ifat(struct device* dev, struct fs** fs_store);
 // 挂载时独占卷，挂载完成后由调用方持有卷锁。
 i32 io_ifat_blocks_nolock(struct ifat_fs* ifat, void* buf, u32 block, u32 num_blocks, bool write);
 
+// 在指定的 FAT 中释放从 block 开始的块链，可用于同步时的元数据副本。
+void free_ifat_blocks_nolock(const struct ifat_fs* ifat, u32* fat, u32 block);
+
 // 仅在挂载时调用，slots 是各目录共用的临时查重表。
 i32 check_ifat_dirs_nolock(struct ifat_fs* ifat, u32* slots, u32 num_slots);
 

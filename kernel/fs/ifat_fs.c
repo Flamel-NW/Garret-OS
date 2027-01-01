@@ -214,8 +214,29 @@ static i32 sync_ifat(struct fs* fs) {
     down(&ifat->sem);
     // inode 表和 FAT 在内存与磁盘上都连续。
     u32 num_blocks = 1 + ifat->num_fat_blocks;
-    i32 ret = io_ifat_blocks_nolock(ifat, ifat->inode_table,
-            IFAT_BLOCK_INODE_TABLE, num_blocks, true);
+    struct ifat_disk_inode* table = ifat->inode_table;
+    struct page* copy = NULL;
+    for (u32 ino = IFAT_ROOT_INO + 1; ino < IFAT_INODE_COUNT; ino++) {
+        if (!table[ino].type || table[ino].nlinks)
+            continue;
+
+        // 已删除但仍打开的文件只在本次挂载期间可见。仅从写盘副本中归还其块链。
+        if (!copy) {
+            copy = alloc_pages(num_blocks);
+            if (!copy) {
+                up(&ifat->sem);
+                return -E_NO_MEM;
+            }
+            table = (struct ifat_disk_inode*) page2va(copy);
+            memcpy(table, ifat->inode_table, (u64) num_blocks * IFAT_BLOCK_SIZE);
+        }
+        u32* fat = (u32*) ((u8*) table + IFAT_BLOCK_SIZE);
+        free_ifat_blocks_nolock(ifat, fat, table[ino].first_block);
+        table[ino] = (struct ifat_disk_inode) {0};
+    }
+    i32 ret = io_ifat_blocks_nolock(ifat, table, IFAT_BLOCK_INODE_TABLE, num_blocks, true);
+    if (copy)
+        free_pages(copy, num_blocks);
     up(&ifat->sem);
 
     return ret;

@@ -266,6 +266,20 @@ static i32 alloc_ifat_block_nolock(struct ifat_fs* ifat, struct ifat_inode* info
     return -E_NO_SPACE;
 }
 
+void free_ifat_blocks_nolock(const struct ifat_fs* ifat, u32* fat, u32 block) {
+    u64 remaining = ifat->super.num_blocks - ifat->first_data_block;
+    while (block && block != IFAT_FAT_EOC) {
+        ASSERT(remaining > 0);
+        ASSERT(check_ifat_data_block(ifat, block));
+
+        u32 next = fat[block];
+        ASSERT(next != IFAT_FAT_FREE);
+        fat[block] = IFAT_FAT_FREE;
+        block = next;
+        remaining--;
+    }
+}
+
 // 保留已有的前 keep 块，keep 为 0 时释放整条链。
 static void free_ifat_chain_nolock(struct ifat_fs* ifat, struct ifat_inode* info, u64 keep) {
     u32* link = get_ifat_link_nolock(ifat, info, keep);
@@ -275,18 +289,7 @@ static void free_ifat_chain_nolock(struct ifat_fs* ifat, struct ifat_inode* info
     *link = keep ? IFAT_FAT_EOC : 0;
     info->cached_index = 0;
     info->cached_block = 0;
-
-    u64 remaining = ifat->super.num_blocks - ifat->first_data_block - keep;
-    while (block && block != IFAT_FAT_EOC) {
-        ASSERT(remaining > 0);
-        ASSERT(check_ifat_data_block(ifat, block));
-
-        u32 next = ifat->fat[block];
-        ASSERT(next != IFAT_FAT_FREE);
-        ifat->fat[block] = IFAT_FAT_FREE;
-        block = next;
-        remaining--;
-    }
+    free_ifat_blocks_nolock(ifat, ifat->fat, block);
 }
 
 // 从 size 起清零所在块的剩余部分，调用方已持有卷锁。
