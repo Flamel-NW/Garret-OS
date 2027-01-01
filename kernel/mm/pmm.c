@@ -225,22 +225,21 @@ i32 copy_range(pte_t* from, pte_t* to, u64 start, u64 end) {
             continue;
         }
 
-        // call get_pte to find process B's pte according to the addr start. If pte is NULL, just alloc a PT
         if (*p_pte & PTE_V) {
-            if (!get_pte(to, start, 1)) // TODO
-                return -E_NO_MEM;
             u32 flags = *p_pte & PTE_USER;
-            struct page* page = pte2page(*p_pte);       // get page from p_pte
-            struct page* new_page = alloc_page();       // alloc page for process B
-            
-            ASSERT(page != NULL);
-            ASSERT(new_page != NULL);
+            struct page* page = pte2page(*p_pte);
+            struct page* new_page = alloc_page();
+            if (!new_page)
+                return -E_NO_MEM;
 
             memcpy((void*) page2va(new_page), (void*) page2va(page), PAGE_SIZE);
 
             i32 ret = add_page(to, new_page, start, flags);
-            if (ret)
+            if (ret) {
+                // 映射失败的页尚未挂入子进程页表，del_vmas() 无法回收它。
+                free_page(new_page);
                 return ret;
+            }
         }
 
         start += PAGE_SIZE;
