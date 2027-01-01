@@ -1,6 +1,6 @@
 # Garret-OS
 
-Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考了 [RISC-V uCore](https://github.com/Liurunda/riscv64-ucore/tree/lab8/lab8) 和 [xv6](https://github.com/mit-pdos/xv6-riscv)。内核使用 Sv39 分页，支持用户进程、Stride 调度、匿名管道和 iFAT 文件系统。通过 Shell 可以运行 ELF 程序和脚本，管理目录、文件与链接，用重定向和多级管道处理文本。
+Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考了 [RISC-V uCore](https://github.com/Liurunda/riscv64-ucore/tree/lab8/lab8) 和 [xv6](https://github.com/mit-pdos/xv6-riscv)。内核使用 Sv39 分页，支持用户进程、Stride 调度和匿名管道。iFAT 文件系统通过 VirtIO Block 读写宿主机上的[持久盘](#持久盘与用户程序更新)，重启 QEMU 后可继续使用已同步的文件、目录和链接。通过 Shell 可以运行 ELF 程序和脚本，用重定向和多级管道处理文本。
 
 [构建与运行](#构建与运行) · [自动化测试](#自动化测试) · [Shell 使用](#shell-使用) · [系统架构](#系统架构) · [进程、调度与时钟](#进程调度与时钟) · [内存管理](#内存管理) · [iFAT 文件系统](#ifat-文件系统) · [项目记录](#项目记录) · [问题记录](#问题记录)
 
@@ -8,34 +8,58 @@ Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考
 
 在仓库根目录执行 `make build-sh`，构建成功后执行 `make qemu`。内核先运行内存自测和两组哲学家同步测试。看到 `$ ` 提示符后输入 `hello`，预期打印进程号和 `hello pass.`。
 
-本项目在 Ubuntu 26.04 上验证。构建需要 GNU Make、Python 3 和 RISC-V 裸机交叉工具链，运行使用 `qemu-system-riscv64`。可用 `sudo apt install make python3 gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf qemu-system-riscv gdb-multiarch` 安装构建、运行和调试工具。
+本项目在 Ubuntu 26.04 上验证。构建需要 GNU Make、Python 3 和 RISC-V 裸机交叉工具链，运行使用 `qemu-system-riscv64`。可用 `sudo apt install make python3 gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf qemu-system-riscv gdb-multiarch` 安装构建、运行和调试工具。磁盘路径检查用到 `realpath -m`，重建时的编号备份用到 `mv -T --backup=numbered`。
 
-| 构建命令 | 镜像内容 | 启动程序 |
-| --- | --- | --- |
-| `make build-sh` | [user/](user/) 下的全部用户程序 | 交互式 Shell |
-| `make build-hello` | 仅 `hello` | `hello`，可将目标名换成 `forktest` 等其他程序 |
-| `make build-all TEST=ls` | 全部用户程序 | `ls`，省略 `TEST` 时默认运行 `hello` |
+| 构建命令 | 初始镜像内容 | 启动程序 | 默认持久盘 |
+| --- | --- | --- | --- |
+| `make build-sh` | [user/](user/) 下的全部用户程序 | 交互式 Shell | `disk.img` |
+| `make build-all TEST=ls` | 全部用户程序 | `ls`，省略 `TEST` 时默认运行 `hello` | `disk.img` |
+| `make build-hello` | 仅 `hello` | `hello`，可换成 `forktest` 等其他程序 | `disk-hello.img`，按程序名分盘 |
 
 [内核 Makefile](Makefile) 和 [用户态 Makefile](user/Makefile) 均使用 C11、`lp64` 和 `-Werror`。`kernel/` 使用 `rv64imac_zicsr_zifencei`，工具链和运行环境需要支持 `fence.i`。`user/` 和共享库 `lib/` 使用 `rv64imac_zicsr`。[.clangd](.clangd) 按目录使用相同的指令集和 ABI，覆盖编译数据库中旧的 `-march` 和 `-mabi` 参数。
 
 - **切换启动程序**　`build-*` 先清理产物，再生成 `ifat.img` 和内核 ELF `Garret-OS`，并更新 [.vscode/launch.json](.vscode/launch.json) 中的用户程序符号路径。
-- **增量构建**　`make Garret-OS`、`make qemu` 和 `make debug` 沿用上次选择的启动程序和打包模式。编译器用 `-MMD -MP` 生成 `.d` 文件，修改头文件会重编译依赖它的对象。修改 [kernel.ld](kernel.ld) 或 [user.ld](user/user.ld) 会重新链接相应的 ELF。镜像内的用户程序更新后，构建系统会重新打包镜像并链接内核。
+- **增量构建**　`make Garret-OS`、`make qemu` 和 `make debug` 沿用上次选择的启动程序和打包模式。编译器用 `-MMD -MP` 生成 `.d` 文件，修改头文件会重编译依赖它的对象。修改 [kernel.ld](kernel.ld) 或 [user.ld](user/user.ld) 会重新链接相应的 ELF。用户程序更新会重新生成 `ifat.img`，磁盘内容变化不会触发内核重新链接。
 - **退出**　在交互式提示符下按 `Ctrl+C` 结束 Shell。正常回收后会看到 `all file systems unmounted.`、`init check memory pass.` 和 `Bye Bye!`。按 `Ctrl+A` 后再按 `x` 退出 QEMU。
 - **调试**　在一个终端执行 `make debug`，另一个终端执行 `gdb-multiarch Garret-OS`，在 GDB 中依次执行 `target remote :1234` 和 `continue`。使用 VS Code 和 CodeLLDB 时，可参考 [launch.json](.vscode/launch.json) 和 [tasks.json](.vscode/tasks.json)。
-- **文件保存**　`disk:` 是内存盘。重启 QEMU 会重新加载内核中打包的初始镜像，运行时创建的文件、目录和链接不会写回宿主机。
+
+### 持久盘与用户程序更新
+
+`ifat.img` 是构建时生成的初始镜像。首次创建持久盘时，Makefile 将它完整复制到上表指定的文件。QEMU 将持久盘接入虚拟机，Garret-OS 把盘上的 iFAT 卷挂载到 `disk:`。
+
+**`make clean` 和 `make build-*` 都保留已有持久盘。** 这会保留运行时创建的文件，也会保留盘上的旧版用户程序。重新编译 Shell 后，直接启动原卷仍会运行旧版 Shell。
+
+| 目的 | 在宿主机上操作 |
+| --- | --- |
+| 继续使用原卷 | 执行 `make qemu`。`build-sh` 和 `build-all` 默认共用 `disk.img` |
+| 保留原卷，试用新版程序 | 选择一个尚不存在的文件名，例如 `make qemu DISK_IMAGE=disk-demo.img`，用当前初始镜像创建独立的卷 |
+| 备份并重建当前卷 | 先退出 QEMU，再执行 `make reset-disk`。若原卷为 `disk.img`，首次备份为 `disk.img.~1~`，以后依次编号。新卷只含初始镜像中的内容 |
+
+自定义的 `DISK_IMAGE` 不会写入启动配置。使用同一自定义盘时，构建、运行、调试和重建都要传入相同路径。Makefile 会解析目录别名和软链接，拒绝将 `ifat.img` 用作持久盘。即使初始镜像尚未生成，这项检查也会生效。
+
+**手动验证跨重启保存**　以下示例使用一块新盘，假定 `disk-demo.img` 尚不存在。
+
+1. 在宿主机依次执行 `make build-sh DISK_IMAGE=disk-demo.img` 和 `make qemu DISK_IMAGE=disk-demo.img`。
+2. 在 Garret-OS 的 `$ ` 提示符下输入 `echo saved >note`。等下一个提示符出现，确认没有同步错误，再按 `Ctrl+C`。看到 `all file systems unmounted.` 和 `Bye Bye!` 后，按 `Ctrl+A` 再按 `x` 退出 QEMU。
+3. 在宿主机再次执行 `make qemu DISK_IMAGE=disk-demo.img`。进入 Shell 后输入 `cat note`，应读到 `saved`。即使两次启动之间执行了 `make clean DISK_IMAGE=disk-demo.img`，结果也相同。
+
+若要重新开始这组示例，退出 QEMU 后执行 `make reset-disk DISK_IMAGE=disk-demo.img`。原来的 `note` 留在编号备份中。
 
 ## 自动化测试
 
-在仓库根目录执行 `make test` 即可运行全部 26 个用例，无需预先构建镜像。脚本为 25 个用户程序分别启动 QEMU，再启动一次交互式 Shell。`sh` 用例在同一会话中逐条检查 68 行命令，其中 42 行覆盖 [stderr 重定向与错误处理](#69-标准错误与重定向)。每次启动都检查内存自测和两组哲学家同步测试，结束时核对文件系统卸载和内存回收。
+在仓库根目录执行 `make test` 即可运行全部 **29 个用例**，无需预先构建镜像。其中 25 个用户程序各自独立启动，`sh` 在一次会话中逐条检查 68 行命令，另有 3 个用例验证[跨重启持久化与刷盘](#610-跨重启持久化与刷盘)。只跑这 3 项可执行 `python3 tools/test.py persist unmount flush`。
 
 | 命令 | 用途 |
 | --- | --- |
 | `make test TEST=dirtest` | 单独运行目录测试 |
 | `make test TEST=sh` | 单独运行 Shell 回归，检查目录、链接、脚本、管道、标准输出与标准错误的分流和合流，最后运行 `dirtest` |
+| `make test TEST=persist` | 同一卷启动 4 次，在提示符处强制停止 QEMU，重启检查文件、链接、可执行程序和重定向的诊断 |
+| `make test TEST=unmount` | 同一卷独立启动两次 `filetest`，检查卸载时写回的删除操作 |
+| `make test TEST=flush` | 用 QEMU `blkdebug` 分别在 Shell 同步和卸载时注入 FLUSH 错误，检查报错和恢复 |
 | `python3 tools/test.py --list` | 列出可选用例 |
 | `python3 tools/test.py --timeout 120 dirtest sh` | 按指定顺序运行两个用例，将每次等待串口输出的超时上限调至 120 秒 |
 
-[测试脚本](tools/test.py) 需要 Python 3.9 或更高版本，仅使用标准库。它将当前源码（含未提交的修改）复制到临时目录中构建，保留工作区的编译产物、启动配置和 `.vscode/launch.json`。独立程序从启动到退出默认限时 90 秒。Shell 启动、每条命令和退出分别计时。
+[测试脚本](tools/test.py) 需要 Python 3.9 或更高版本，仅使用标准库。它将当前源码（含未提交的修改）复制到临时目录中构建，每个用例创建一块新盘，只有同一用例的多次启动共用该盘。工作区的持久盘、编译产物、启动配置和 `.vscode/launch.json` 均保留。独立程序从启动到退出默认限时 90 秒。Shell 启动、每条命令和退出分别计时。
 
 构建和串口输出默认保存在 `.cache/test/<用例名>.log`，重跑会覆盖同名日志。Shell 输出不符时，脚本会报告命令序号、命令内容、预期匹配模式和实际收到的串口输出片段。可按[第 6.9 节](#69-标准错误与重定向)的序号定位 stderr 检查，并在 `.cache/test/sh.log` 中查看上下文。
 
@@ -43,12 +67,12 @@ Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考
 
 ### 验收记录
 
-在 `fe0d488` 的基础上扩展 `sh` 用例后，`make test` 全量回归 **26/26 通过**。单独执行 `make test TEST=sh` 时，Shell 命令检查 **68/68 通过**。每个用例都通过了启动自测、两组哲学家同步测试、文件系统卸载和内存回收检查。覆盖范围见 [iFAT 第 6.6 节](#66-自动化回归)。
+在 QEMU 10.2.1 上，`make test` 全量回归 **29/29 通过**。共启动 QEMU 34 次，全部通过内存自测、两组哲学家同步测试和 iFAT 挂载检查。31 次正常卸载并通过内存回收检查，`persist` 有 2 次按计划在提示符处停止 QEMU，`flush` 有 1 次按预期报告卸载失败。覆盖范围见 [iFAT 第 6.6 节](#66-自动化回归)。
 
 - [priority](user/priority.c) 检查五个子进程是否都已回收且结果为正。`make test TEST=priority` 还核对取整后的工作量比例，实测为 1∶2∶3∶4∶5。
 - [sleep](user/sleep.c) 连续休眠 10 次，每次 100 个滴答，本次实测共 10010 毫秒。脚本核对 10 次休眠的输出，实际耗时随调度变化。
 
-下表保留 `c025978` 的历史专项检查记录，不计入上述 26 个用例。
+下表保留 `c025978` 的历史专项检查记录，独立于当前的 `make test`。
 
 | 验证方式 | 实测结果 |
 | --- | --- |
@@ -60,7 +84,7 @@ Garret-OS 是一个运行在 QEMU `virt` 上的 RV64 教学操作系统，参考
 
 ## Shell 使用
 
-执行 `make build-sh` 和 `make qemu` 后，初始工作目录是 `disk:/`，镜像中的用户程序都放在这里。输入 `help` 查看命令列表，输入 `help grep` 查看单条命令的用法。以下示例可以在同一次启动中按顺序执行。
+执行 `make build-sh` 和 `make qemu` 后，初始工作目录是 `disk:/`，镜像中的用户程序都放在这里。输入 `help` 查看命令列表，输入 `help grep` 查看单条命令的用法。以下示例可在同一次启动中按顺序执行。文件和链接会跨重启保留，重复练习时可[另选一块新盘](#持久盘与用户程序更新)，避免覆盖已有文件。
 
 ### 常用命令
 
@@ -176,6 +200,7 @@ Shell 在双引号外用分号分隔顺序执行的命令，用竖线连接并�
 | 进程与调度 | [proc.c](kernel/proc/proc.c) 管理 `fork`、`exec`、`exit` 和 `wait`。[Stride 调度器](kernel/proc/stride_scheduler.c) 选择可运行进程。[等待队列](kernel/sync/wait.c)、信号量和管程协调阻塞与唤醒 |
 | 异常与系统调用 | [用户库](user/lib/syscall.c) 通过 `ecall` 进入 [trap.c](kernel/trap/trap.c)。[系统调用表](kernel/syscall/syscall.c) 用 `a0` 接收调用号并返回 64 位结果，`a1` 至 `a5` 传递参数。不可恢复的用户态访存异常终止故障进程，父进程可继续运行 |
 | 文件与设备 | [文件层](kernel/fs/file.c) 管理描述符。[VFS](kernel/fs/vfs_path.c) 管理工作目录并将磁盘路径交给 [iFAT](#ifat-文件系统)。[匿名管道](kernel/fs/pipe.c) 通过两个端点共享 512 字节环形缓冲区，不占磁盘目录项 |
+| 块设备 | [init_ide](kernel/driver/ide.c) 将 `DEV_DISK` 接到 [VirtIO Block](kernel/driver/virtio_disk.c)，供 iFAT 使用。`DEV_SWAP` 使用独立的 [32 KiB 内存盘](kernel/driver/ramdisk.c)，仅供换页自测 |
 
 ### 标准流与用户态诊断
 
@@ -202,10 +227,11 @@ Shell 在双引号外用分号分隔顺序执行的命令，用竖线连接并�
 | --- | --- | --- |
 | DRAM 物理地址 | `[0x80000000, 0x88000000)` | 共 128 MiB，内核从物理地址 `0x80200000` 启动 |
 | DRAM 直接映射虚拟地址 | `[0xFFFFFFFF80000000, 0xFFFFFFFF88000000)` | 内核通过高地址访问物理内存 |
+| VirtIO Block 寄存器虚拟地址 | `[0xFFFFFFFF40000000, 0xFFFFFFFF40001000)` | [驱动](kernel/driver/virtio_disk.c) 单独映射物理地址 `0x10001000` 起的 4 KiB MMIO 页，仅内核可读写 |
 | 初始空闲物理页 | `[0x84000000, 0x88000000)` | 从 `KERNEL_END_PA` 到 `DRAM_END_PA`，共 16384 页 |
 | 用户虚拟地址 | `[0x00200000, 0x80000000)` | 由各进程的页表映射。顶部 1 MiB 为用户栈区，栈区最低一页为保护页 |
 
-- **启动页表**　[entry.S](kernel/init/entry.S) 为 Sv39 根页表保留完整的 4 KiB，共 512 项。索引 2 和 510 分别建立 1 GiB 恒等映射和高地址直接映射。索引 511 留零，避免与后续链接的 iFAT 镜像重叠。[test_page](kernel/mm/pmm.c) 根据根表叶子项逐页核对整个 DRAM 直接映射区的物理地址和权限。自测清理时先解除测试映射、刷新 TLB，再回收相应的物理页和页表。
+- **启动页表**　[entry.S](kernel/init/entry.S) 为 Sv39 根页表保留完整的 4 KiB，共 512 项。索引 2 和 510 分别建立 1 GiB 恒等映射和高地址直接映射，索引 511 留零。[test_page](kernel/mm/pmm.c) 根据根表叶子项逐页核对整个 DRAM 直接映射区的物理地址和权限。自测清理时先解除测试映射、刷新 TLB，再回收相应的物理页和页表。
 - **内核分配**　[Best Fit](kernel/mm/best_fit_pmm.c) 管理连续物理页。[SLOB](kernel/mm/slob.c) 保留 `malloc(n)` 和 `free(ptr, n)` 接口，释放时传入原申请大小。最多 4064 字节的请求按 16 字节对齐，在页内首次适配。释放时合并相邻空闲块，整页空闲后归还物理页。更大的请求直接分配连续页。
 - **创建映射**　[vm_map](kernel/mm/vmm.c) 先检查长度和用户地址边界，再按页向外对齐，检查整个区间是否与已有虚拟内存区域（VMA）重叠。相邻区域可以共存。零长度、越界或重叠返回 `-E_INVAL`，分配 VMA 失败返回 `-E_NO_MEM`。
 - **查询映射**　[get_page](kernel/mm/pmm.c) 查询普通页时允许省略页表项输出。若提供输出指针，函数会写入末级页表项的地址，缺少对应页表时写入 `NULL`。只有有效映射才返回物理页对象。调试函数 `va2pa_mmu` 遇到叶子项即停止，按所在层级取虚拟地址的低 30、21 或 12 位作为页内偏移。
@@ -222,18 +248,23 @@ iFAT（Inode-based File Allocation Table）是 Garret-OS 用于加载用户程�
 
 **目录项保存名称和 inode 编号，inode 记录文件属性和首块号，FAT 记录后续块号。** 同一 inode 可以有多个硬链接，共享一条块链。软链接有独立的 inode 和数据块，保存目标路径。inode 的类型字段和 FAT 表项分别标识空闲 inode 与空闲块，卷内无需额外的分配位图。
 
-v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除根目录外有 254 个可分配的 inode。在同一次启动中，卸载并重新挂载同一卷后仍可读回已同步的数据。重新启动 QEMU 会重新载入内核中的初始镜像。
+v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除根目录外有 254 个可分配的 inode。重启 QEMU 时，内核从所选的[持久盘](#持久盘与用户程序更新)重新读取并校验卷上的元数据。
 
 ### 1. 从镜像构建到程序执行
 
 | 阶段 | 实现与数据流 |
 | --- | --- |
 | 生成镜像 | [Makefile](Makefile) 按启动程序和打包模式选择 `user/*.out`，交给 [mkifat.py](tools/mkifat.py)。工具去掉文件名末尾的 `.out`，将普通文件写入根目录，在临时文件中完成镜像后再替换输出文件 |
-| 接入设备 | 链接器把 `ifat.img` 作为二进制数据放入内核的[可写数据段](kernel.ld)。[启动根页表](kernel/init/entry.S) 独占完整的 4 KiB，末项留零，镜像与页表互不重叠。[Ramdisk](kernel/driver/ramdisk.c) 用镜像起止地址初始化 `DEV_DISK`，每 512 字节对应一个扇区。独立的 `DEV_SWAP` 使用 [32 KiB 缓冲区](kernel/driver/ide.h) |
+| 准备持久盘 | 持久盘独立于[内核 ELF](kernel.ld)。创建新卷时，Makefile 先在目标目录把 `ifat.img` 复制到临时文件，再为完整副本建立目标硬链接，避免覆盖并发创建的卷 |
+| 接入设备 | `make qemu` 和 `make debug` 将所选的 raw 镜像作为 `virtio-blk-device` 接到 `virtio-mmio-bus.0`，使用 `cache=writeback` 和 `werror=report`。[驱动](kernel/driver/virtio_disk.c) 通过 VirtIO MMIO v2 协商 `VERSION_1` 和 `FLUSH`，读取设备容量并初始化队列 0 |
 | 挂载与启动 | [init_fs](kernel/fs/fs.c) 初始化 VFS，注册块设备 `disk`，调用 [mount_vfs_dev](kernel/fs/vfs_dev.c) 挂载 iFAT。[init_main](kernel/proc/proc.c) 通过 [set_bootfs](kernel/fs/vfs.c) 设置启动根和当前工作目录 |
 | 加载 ELF | [do_execve](kernel/proc/proc.c) 以只读方式打开指定路径。`load_bin` 检查文件类型、ELF 头、程序头表和可加载段范围。`read_bin` 按偏移定位并读取。短读或可加载段按页对齐后重叠，均返回 `-E_INVAL_ELF` |
 
-以 `make build-hello` 为例，构建目标选择 [hello](user/hello.c)，镜像中的路径为 `disk:/hello`。启动时 `user_main` 把相对路径 `hello` 交给 `kernel_execve`。加载器与用户程序共用 [文件层](kernel/fs/file.c) 的打开、定位、读取和关闭接口。
+**设备初始化**　默认卷有 32768 个 512 字节扇区。启动时应先看到 `VirtIO disk: 32768 sectors, flush enabled.`，随后看到 `iFAT mounted on disk.`。缺少设备、磁盘只读或设备不支持 FLUSH 时，内核会在挂载前停止启动。当前驱动按启动时的容量访问磁盘，不支持运行中换盘或调整容量。
+
+**块读写**　[磁盘设备层](kernel/fs/dev_disk.c) 把每个 4 KiB 块换算为 8 个扇区，每批最多传输 4 个块。读写和刷盘共用一个信号量，同一时刻只提交一个请求。[virtio_request](kernel/driver/virtio_disk.c) 在分离式队列中依次连接请求头、数据缓冲区和状态字节，FLUSH 省略数据段。驱动向设备提供物理地址，通知设备后轮询完成队列。挂载早于[时钟中断初始化](kernel/init/init.c)，因此超时检查直接读取硬件计时器。
+
+**程序加载**　以 `make build-hello` 为例，构建目标选择 [hello](user/hello.c)，镜像中的路径为 `disk:/hello`。启动时 `user_main` 把相对路径 `hello` 交给 `kernel_execve`。加载器与用户程序共用 [文件层](kernel/fs/file.c) 的打开、定位、读取和关闭接口。
 
 `make build-sh` 将全部用户程序打包，并将 [Shell](user/sh.c) 设为启动程序。`make build-all TEST=ls` 打包同一组程序，启动后由 [ls](user/ls.c) 列出根目录。两种构建都用 `make qemu` 启动，命令和管道示例见 [Shell 使用](#shell-使用)。
 
@@ -306,7 +337,7 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 ### 4. 文件与目录操作
 
-[用户库](user/lib/syscall.c) 通过 [系统调用表](kernel/syscall/syscall.c) 进入内核。[sysfile.c](kernel/fs/sysfile.c) 处理用户路径和缓冲区，[文件层](kernel/fs/file.c) 管理描述符与偏移，VFS 解析路径后通过 [inode 操作表](kernel/fs/inode.h) 调用 iFAT。文件和目录的数据最终经 [块设备](kernel/fs/dev_disk.c) 读写 Ramdisk。
+[用户库](user/lib/syscall.c) 通过 [系统调用表](kernel/syscall/syscall.c) 进入内核。[sysfile.c](kernel/fs/sysfile.c) 处理用户路径和缓冲区，[文件层](kernel/fs/file.c) 管理描述符与偏移，VFS 解析路径后通过 [inode 操作表](kernel/fs/inode.h) 调用 iFAT。文件和目录的数据最终经[磁盘设备层](kernel/fs/dev_disk.c)和 [VirtIO Block 驱动](kernel/driver/virtio_disk.c)读写持久盘。
 
 #### 4.1 路径、创建与枚举
 
@@ -436,7 +467,9 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 ### 5. 同步、卸载与实现边界
 
-文件数据和目录记录直接写入设备，inode 表与 FAT 驻留内存。`sys_fsync` 通过 [sync_ifat](kernel/fs/ifat_fs.c) 在卷锁内写回整卷的两张表。默认卷每次写回 5 个块，共 20 KiB。整表同步省去了脏块跟踪，代价是写回量随卷容量增长。
+**对单个文件调用 `sys_fsync` 会同步整个 iFAT 卷。** 文件数据和目录记录直接写入设备，inode 表与 FAT 驻留内存。[sync_ifat](kernel/fs/ifat_fs.c) 在卷锁内写回两张表，再经 [IOCTL_FLUSH](kernel/fs/dev_disk.c) 发出 [VIRTIO_BLK_T_FLUSH](kernel/driver/virtio_disk.c) 请求。只有写回和刷盘都完成才返回成功。默认卷每次写回 5 个元数据块，共 20 KiB。整表同步省去了脏块跟踪，代价是写回量随卷容量增长。
+
+**交互式 Shell**　在显示下一个提示符前，[sh](user/sh.c) 会对启动卷根目录 `/` 调用 `sys_fsync`。同一输入行中用分号分隔的命令和管道全部结束后，Shell 只同步一次。即使解析失败，诊断也可能已写入重定向的标准错误文件，因此仍要同步。空行和非交互脚本不触发这次逐行同步。若看到 `sh: cannot sync /`，本次同步失败，后续非空交互行结束时会再次尝试。
 
 **最后一个名称已删除、文件仍打开时，内存和磁盘需要保留不同的状态。** 旧描述符仍要读写原块链，但[挂载校验](#3-挂载与一致性校验)会拒绝链接数为 0 的已分配 inode，也会拒绝没有 inode 引用的已分配块。
 
@@ -444,9 +477,11 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 2. 首次遇到已分配且 `nlinks == 0` 的项时，复制整张 inode 表和 FAT。对每个这样的 inode，只在副本中用 [free_ifat_blocks_nolock](kernel/fs/ifat_inode.c) 释放块链并清零 inode，原表和旧描述符保持可用。
 3. 默认卷的副本需要 5 个连续物理页。分配失败时释放卷锁并返回 `-E_NO_MEM`。写回结束后，无论成功与否都释放副本和卷锁，设备错误原样返回。
 
-用户进程全部退出后，[init_main](kernel/proc/proc.c) 解除启动根引用并释放文件管理器。[VFS](kernel/fs/vfs_dev.c) 先同步再卸载。同步失败时保留挂载并返回同步错误。仍有活动 inode 或无法取得卷锁时，卸载返回 `-E_BUSY`。只有成功卸载才释放卷资源并清除挂载记录。
+**正常退出**　用户进程全部退出后，[init_main](kernel/proc/proc.c) 解除启动根引用并释放文件管理器。[VFS](kernel/fs/vfs_dev.c) 先同步再卸载。同步失败时保留挂载并返回同步错误。仍有活动 inode 或无法取得卷锁时，卸载返回 `-E_BUSY`。只有成功卸载才释放卷资源并清除挂载记录。
 
-- **持久性**　`fsync` 写入运行中的 Ramdisk，宿主机上的 `ifat.img` 保持原样。v1 没有日志、掉电恢复或自动修复机制。
+**卸载失败**　内核打印 `unmount_vfs_devs returned` 和错误码，随后通过 `cleanup_vfs` 对仍挂载的卷再尝试一次同步。即使重试成功，内核也保留原错误。成功和失败两条路径都会打印 `Bye Bye!`，判断卸载成功应检查 `all file systems unmounted.`。
+
+- **持久性**　同步成功后，用同一持久盘重启 QEMU 可读回修改。iFAT v1 没有日志、掉电恢复或自动修复机制。若在数据、目录项和元数据尚未全部写回时中断，可能丢失修改，甚至无法通过下次挂载校验。
 - **容量与访问成本**　普通文件、子目录和软链接共用 254 个可分配槽位，可能先于数据块耗尽。目录查找按记录顺序逐项比较名称，随机定位的开销取决于沿链经过的块数。越过文件尾写入会实际分配中间块。
 - **接口范围**　镜像工具仅向根目录导入普通文件。运行时可以逐级创建目录、切换工作目录、移动目录和删除空目录。标准输入输出设备与[匿名管道](kernel/fs/pipe.c)通过 VFS 访问，不占 iFAT 的 inode 槽位。
 
@@ -454,6 +489,7 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 在仓库根目录执行 `make test` 可运行全部自动化用例。只验证 iFAT 和 Shell 时，可按[第 6.6 节](#66-自动化回归)选择用例。定制镜像、终端按键回显和 GDB 检查需单独执行。
 
+- [第 6.10 节](#610-跨重启持久化与刷盘)说明如何分别验证提示符前同步、卸载写回和 VirtIO FLUSH 错误处理。
 - [第 6.9 节](#69-标准错误与重定向)列出已纳入 `sh` 的 42 条 stderr 检查，并保留 `64e7063` 的专项验证记录。
 - [第 6.8 节](#68-常用命令与追加重定向)记录 `25b6abf` 的常用命令和失败清理检查。
 - [第 6.7 节](#67-同步与-shell-专项验收)记录 `c025978` 的同步和脚本检查。
@@ -517,7 +553,7 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 - **独立运行**　在仓库根目录执行 `make build-dirtest`，再执行 `make qemu`，预期看到 `dirtest pass.`。[dirtest](user/dirtest.c) 中的 `test_subdir` 检查不同层级的同名文件、硬链接、相对路径、工作目录还原和逐级删除。`test_rmdot` 检查从目录内和父目录访问时均不能删除 `.`、`..`。
 - **交互运行**　执行 `make build-sh` 和 `make qemu`，按顺序运行[多级目录](#多级目录)和[链接、脚本与管道](#链接脚本与管道)的示例，再输入 `dirtest`。实测 22 条示例命令的输出符合预期，包括删除正在使用的目录和非空目录时的两条报错，随后看到 `dirtest pass.`。
 
-下表记录开发期间的专项检查。磁盘满和设备故障使用临时镜像，单独运行 `dirtest` 不会触发这些条件。
+下表记录 `af1e56c` 使用内存盘时的专项检查。磁盘满和设备故障使用临时镜像，单独运行 `dirtest` 不会触发这些条件。
 
 | 检查场景 | 观察结果 |
 | --- | --- |
@@ -529,11 +565,9 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 #### 6.6 自动化回归
 
-[测试脚本](tools/test.py) 在 `sh` 用例中新增 42 条检查，将 Shell 命令检查从 26 条扩展到 68 条。全量回归仍按 26 个用例计数，25 个用例各自只打包一个启动程序，`sh` 用例打包全部 41 个用户程序。每个用例从初始镜像启动，前一个用例创建的文件和目录不会带入下一个用例。
+[测试脚本](tools/test.py) 每次启动都核对内存自测、两组哲学家同步测试、VirtIO 磁盘容量、FLUSH 协商结果、iFAT 挂载和启动程序。`sh`、`persist` 和 `flush` 打包全部 41 个用户程序，`unmount` 复用单程序镜像中的 `filetest`。用例选择、超时和日志说明见[自动化测试](#自动化测试)。
 
-扩展后的全量回归 **26/26 通过**。此前 `64e7063`、`25b6abf` 和 `c025978` 的全量回归也都通过了 26/26，三个版本的 `sh` 镜像分别含 41、41 和 32 个用户程序。
-
-单独复查文件操作、目录、链接和 Shell 时，执行 `python3 tools/test.py filetest dirtest seektest trunctest duptest unlinktest fulltest linktest symlinktest sh`。这 10 个用例已包含在本次全量回归中。此前以 `af1e56c` 为基线的全量和单独回归分别通过 26/26 和 10/10。用例选择、超时和日志说明见 [自动化测试](#自动化测试)。
+只复查文件系统和 Shell 时，执行 `python3 tools/test.py filetest dirtest seektest trunctest duptest unlinktest fulltest linktest symlinktest sh persist unmount flush`。这 13 个用例均包含在全量回归中。
 
 | 用例 | 脚本核对的内容 |
 | --- | --- |
@@ -541,13 +575,16 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 | `sh` 第 1–25 条 | 按顺序核对[多级目录](#多级目录)和[链接、脚本与管道](#链接脚本与管道)中的 22 条命令。另用两次 `pwd` 检查返回父目录和根目录，用 `ls -l invalid-out` 确认加载失败后输出文件长度为 0 |
 | `sh` 第 26–67 条 | 核对 [stderr 重定向、合流顺序和错误处理](#69-标准错误与重定向)，包括终端输出、文件内容和管道下游读到的行数 |
 | `sh` 第 68 条 | 运行 `dirtest`，核对 `dirtest pass.`，随后发送 `Ctrl+C` 退出 Shell |
-| 每次退出 | 核对所有用户进程结束、`all file systems unmounted.`、`init check memory pass.` 和 `Bye Bye!`。即使程序已经打印通过标记，随后发生 panic 也会判为失败 |
+| [`persist`、`unmount`、`flush`](#610-跨重启持久化与刷盘) | 共启动 8 次 QEMU，分别验证跨重启读回、卸载时独立写回和两条刷盘错误路径 |
+| 每次正常退出 | 核对所有用户进程结束、`all file systems unmounted.`、`init check memory pass.` 和 `Bye Bye!`。即使程序已经打印通过标记，随后发生 panic 也会判为失败 |
 
 完整回归还单独运行三个预期触发访存异常的程序。脚本核对故障进程号、异常类型和地址。`faultread` 与 `faultreadkernel` 分别读取 `0x0` 和 `0xFAC00000`。[testbss](user/testbss.c) 在越界写之前就打印 `testbss pass.`，脚本通过 `riscv64-unknown-elf-nm` 读取本次构建的 `bigarray` 地址和大小，确认写入异常发生在数组末尾之后 4096 字节处。
 
+**历史记录**　在 `fe0d488` 基础上扩展 stderr 检查后，全量回归通过 26/26，Shell 命令检查通过 68/68。此前 `64e7063`、`25b6abf` 和 `c025978` 的全量回归也都通过了 26/26，三个版本的 `sh` 镜像分别含 41、41 和 32 个用户程序。以 `af1e56c` 为基线的全量和单独回归分别通过 26/26 和 10/10。
+
 #### 6.7 同步与 Shell 专项验收
 
-在 `c025978` 的全程序镜像中启动 Shell。以下检查独立于 `make test`，各次会话退出时均通过文件系统卸载和内存回收检查。
+以下检查在 `c025978` 的全程序镜像中完成，当时 iFAT 使用内存盘。这些检查独立于 `make test`，各次会话退出时均通过文件系统卸载和内存回收检查。
 
 **删除后同步**　在 [unlinktest](user/unlinktest.c) 删除 `unlinktest.tmp` 的最后一个名称、旧描述符仍打开时，用 GDB 调用 `ifat_fsync`，返回 0。此次文件占用 34 号 inode 和两个数据块。
 
@@ -610,6 +647,30 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 另用 GDB 检查 [set_file_append](kernel/fs/file.c)。切换追加标志后，当前偏移仍为 1，先前创建的描述符副本仍开启追加。对管道、终端、只读和已关闭的描述符设置追加标志均返回 `-E_INVAL`。
 
+#### 6.10 跨重启持久化与刷盘
+
+执行 `python3 tools/test.py persist unmount flush`，可在 `.cache/test/` 下分别查看 `persist.log`、`unmount.log` 和 `flush.log`。每个用例只构建一次，每次启动都运行新的 QEMU 进程。日志中的阶段标题标明本轮要检查的行为。
+
+**`persist` 检查提示符前同步。** 四次启动共执行 20 行命令。第 2、3 次在收到提示符后直接停止 QEMU，跳过退出时的整卷同步，避免卸载写回掩盖问题。
+
+| 启动次序 | 操作和预期结果 |
+| --- | --- |
+| 1 | 创建 `saved/data`、硬链接 `hard` 和相对软链接 `saved/soft`，把 `hello` 复制为 `saved/app`，正常卸载 |
+| 2 | 三个路径都能读到 `first`，普通文件的链接数为 2，`saved/app` 能运行。在同一行通过 `hard` 追加 `second`、把 `saved/data` 改名为 `saved/moved` 并删除 `hard` |
+| 3 | `saved/moved` 有两行内容，共 13 字节，链接数为 1。旧名和 `hard` 都已消失，软链接仍保存 `data` 但目标已不存在。将 `keep` 写入 `err`，运行 `sh 2>>err`，在内层 Shell 输入 `echo hi 2>&3` 触发解析错误 |
+| 4 | `cat err` 依次打印 `keep` 和 `sh: invalid output descriptor`，随后正常卸载 |
+
+**`unmount` 单独检查卸载写回。** [filetest](user/filetest.c) 创建并写入 `filetest.tmp`，调用 `sys_fsync` 后又删除它，退出前没有再次同步。脚本直接以 `filetest` 为启动程序，避开 Shell 的逐行同步。第二次启动必须成功挂载同一卷，并通过程序开头检查文件不存在的断言。两轮都要打印 `filetest pass.` 并正常卸载。
+
+**`flush` 检查实际的刷盘请求和错误传递。** 启动日志中的 `flush enabled.` 只表明协商成功。同一宿主机上的两次 QEMU 启动可能共享文件页缓存，单靠重启读回无法确认驱动发出了 FLUSH。[测试脚本](tools/test.py) 通过 QEMU `blkdebug` 在每次启动的首个 `flush_to_disk` 事件上注入一次 `EIO`，只匹配 `flush` 请求。
+
+| 注入时机 | 预期结果 |
+| --- | --- |
+| Shell 写入后 | `echo first >retry` 后出现 `sh: cannot sync /, error -1`。下一条命令追加 `second` 时同步恢复，`cat retry` 读到两行，退出时正常卸载 |
+| 卸载时 | 第二次启动后直接按 `Ctrl+C`，让卸载发出首个 FLUSH。内核打印 `unmount_vfs_devs returned -1` 并退出 `init`，不能出现卸载成功或内存检查通过的标记 |
+
+**额外验证**　在临时副本中跳过卸载同步，`unmount` 第 2 次挂载失败，`flush` 也检出了错误的卸载成功标记。让驱动跳过 FLUSH 并直接返回成功，`flush` 第 1 次启动时缺少预期的 Shell 报错。换回解析失败时不触发同步的 Shell，`persist` 第 4 次启动只读到 `keep`。这些反例独立于日常回归。以上验证覆盖 QEMU 进程重启和设备报错，未模拟宿主机突然断电。
+
 ### 7. 设计来源与取舍
 
 - **参考实现**　借鉴 [File-System 的 grow_inode](https://github.com/Flamel-NW/File-System/blob/752ca72ac84777ff2e245d1f94ac4f4b3aa7a201/starter-code/inode.c#L69) 用首块和后继数组组织文件的思路、[FAT 规范第 4.3 节](https://www.scs.stanford.edu/~zyedidia/docs/_other/fat.pdf#page=20) 用零值识别空闲项的约定，以及 [xv6 的 ialloc](https://github.com/mit-pdos/xv6-riscv/blob/riscv/kernel/fs.c#L201) 通过类型字段识别空闲 inode 的方法。
@@ -618,7 +679,9 @@ v1 面向能将整张 FAT 驻留内存的小卷。默认镜像为 16 MiB，除�
 
 多级目录沿用 [uCore Lab8 的 vfs_chdir](https://github.com/Liurunda/riscv64-ucore/blob/lab8/lab8/kern/fs/vfs/vfspath.c#L91) 先查找路径再切换工作目录的思路。创建流程参考 [xv6 的 create](https://github.com/mit-pdos/xv6-riscv/blob/f5b93ef12f7159f74f80f94729ee4faabe42c360/kernel/sysfile.c#L246)，按 iFAT 的规则将 `.` 计入链接数。目录测试改写自 xv6 的 [subdir](https://github.com/mit-pdos/xv6-riscv/blob/f5b93ef12f7159f74f80f94729ee4faabe42c360/user/usertests.c#L1523) 和 [rmdot](https://github.com/mit-pdos/xv6-riscv/blob/f5b93ef12f7159f74f80f94729ee4faabe42c360/user/usertests.c#L1828)，分别使用 `sys_unlink` 删除文件名、`sys_rmdir` 删除空目录，并检查 Garret-OS 的具体错误码。
 
-自动化测试参考 [uCore Lab8 的 grade.sh](https://github.com/Liurunda/riscv64-ucore/blob/lab8/lab8/tools/grade.sh) 逐个启动 QEMU、设置超时和匹配输出的思路，按 Garret-OS 的启动日志、用户程序和异常信息改写判定条件。临时目录构建和逐条核对 Shell 交互是本项目的额外设计。
+[VirtIO Block 驱动](kernel/driver/virtio_disk.c) 参考 [VirtIO 1.2 第 4.2、5.2 节](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) 的 MMIO 接口和块请求格式，沿用 [xv6 的 virtio_disk_rw](https://github.com/mit-pdos/xv6-riscv/blob/riscv/kernel/virtio_disk.c) 组织描述符链的思路。针对 Garret-OS 的内存布局和启动顺序，驱动单独映射寄存器页，串行提交并轮询请求。整卷同步和卸载都通过设备接口等待 FLUSH 完成。
+
+自动化测试参考 [uCore Lab8 的 grade.sh](https://github.com/Liurunda/riscv64-ucore/blob/lab8/lab8/tools/grade.sh) 逐个启动 QEMU、设置超时和匹配输出的思路，按 Garret-OS 的启动日志、用户程序和异常信息改写判定条件。临时目录构建、逐条核对 Shell 交互、同一卷跨重启验证和 FLUSH 故障注入是本项目的额外设计。
 
 ## 项目记录
 
