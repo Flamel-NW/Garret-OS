@@ -28,6 +28,7 @@ i32 sys_seek(i32 fd, i64 offset, i32 whence);
 i32 sys_fstat(i32 fd, struct stat* stat);
 i32 sys_fsync(i32 fd);
 i32 sys_getcwd(char* buf, u64 len);
+i32 sys_mkdir(const char* path);
 i32 sys_unlink(const char* path);
 i32 sys_link(const char* old_path, const char* new_path);
 i32 sys_symlink(const char* target, const char* path);

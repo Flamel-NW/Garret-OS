@@ -24,6 +24,7 @@ static i32 ifat_truncate(struct inode* node, i64 len);
 static i32 ifat_lookup(struct inode* node, char* name, struct inode** node_store);
 static i32 ifat_get_dir_entry(struct inode* node, struct iobuf* iob);
 static i32 ifat_create(struct inode* node, const char* name, bool excl, struct inode** node_store);
+static i32 ifat_mkdir(struct inode* node, const char* name);
 static i32 ifat_link(struct inode* node, const char* name, struct inode* target);
 static i32 ifat_symlink(struct inode* node, const char* name, const char* target);
 static i32 ifat_unlink(struct inode* node, const char* name);
@@ -66,6 +67,7 @@ static const struct inode_ops g_ifat_dir_ops = {
     .lookup = ifat_lookup,
     .get_dir_entry = ifat_get_dir_entry,
     .create = ifat_create,
+    .mkdir = ifat_mkdir,
     .link = ifat_link,
     .symlink = ifat_symlink,
     .unlink = ifat_unlink,
@@ -805,7 +807,7 @@ static i32 alloc_ifat_disk_inode_nolock(struct ifat_fs* ifat, u16 type, u32* ino
         ASSERT(!ifat->active_inodes[ino]);
         *disk_inode = (struct ifat_disk_inode) {
             .type = type,
-            .nlinks = 1,
+            .nlinks = type == S_IFDIR ? 2 : 1, // 目录还要计入 "."
         };
         *ino_store = ino;
         return 0;
@@ -886,6 +888,50 @@ static i32 ifat_link(struct inode* node, const char* name, struct inode* target)
     return ret;
 }
 
+// 目录和软链接都要先写完初始内容，再向父目录发布名称。调用方已持有卷锁。
+static i32 init_ifat_entry_nolock(struct inode* node, const char* name, u32 ino,
+        const void* data, u64 len) {
+    struct ifat_fs* ifat = fs2ifat(node->fs);
+    struct ifat_inode info = { .ino = ino, .disk_inode = &ifat->inode_table[ino] };
+    struct iobuf iob;
+    init_iobuf(&iob, (void*) data, len, 0);
+    i32 ret = io_ifat_inode_nolock(ifat, &info, &iob, true);
+    if (!ret && iob.remaining)
+        ret = -E_UNSPECIFIED;
+    if (!ret)
+        ret = append_ifat_dir_entry_nolock(node, name, ino, NULL);
+    if (ret) {
+        free_ifat_chain_nolock(ifat, &info, 0);
+        *info.disk_inode = (struct ifat_disk_inode) {0};
+    }
+    return ret;
+}
+
+static i32 ifat_mkdir(struct inode* node, const char* name) {
+    struct ifat_fs* ifat = fs2ifat(node->fs);
+    struct ifat_inode* dir = inode2ifat(node);
+    u32 ino;
+
+    down(&ifat->sem);
+    i32 ret = lookup_ifat_dir_entry_nolock(ifat, dir, name, NULL, NULL);
+    if (!ret)
+        ret = -E_EXISTS;
+    else if (ret == -E_NOENT)
+        ret = alloc_ifat_disk_inode_nolock(ifat, S_IFDIR, &ino);
+    if (!ret) {
+        struct ifat_disk_entry entries[] = {
+            { .ino = ino, .name = "." },
+            { .ino = dir->ino, .name = ".." },
+        };
+        ret = init_ifat_entry_nolock(node, name, ino, entries, sizeof(entries));
+        // 只有新目录可见后，".." 才计入父目录的链接数。
+        if (!ret)
+            dir->disk_inode->nlinks++;
+    }
+    up(&ifat->sem);
+    return ret;
+}
+
 static i32 ifat_symlink(struct inode* node, const char* name, const char* target) {
     if (!target || !*target)
         return -E_INVAL;
@@ -903,24 +949,8 @@ static i32 ifat_symlink(struct inode* node, const char* name, const char* target
         ret = -E_EXISTS;
     else if (ret == -E_NOENT)
         ret = alloc_ifat_disk_inode_nolock(ifat, S_IFLNK, &ino);
-    if (ret) {
-        up(&ifat->sem);
-        return ret;
-    }
-
-    // 先写完目标路径再发布目录项。此时还没有指向新 inode 的外部引用。
-    struct ifat_inode info = { .ino = ino, .disk_inode = &ifat->inode_table[ino] };
-    struct iobuf iob;
-    init_iobuf(&iob, (void*) target, len, 0);
-    ret = io_ifat_inode_nolock(ifat, &info, &iob, true);
-    if (!ret && iob.remaining)
-        ret = -E_UNSPECIFIED;
     if (!ret)
-        ret = append_ifat_dir_entry_nolock(node, name, ino, NULL);
-    if (ret) {
-        free_ifat_chain_nolock(ifat, &info, 0);
-        *info.disk_inode = (struct ifat_disk_inode) {0};
-    }
+        ret = init_ifat_entry_nolock(node, name, ino, target, len);
     up(&ifat->sem);
     return ret;
 }

@@ -7,6 +7,7 @@
 #include "trap.h"
 #include "unistd.h"
 #include "sysfile.h"
+#include "vfs.h"
 #include "file.h"
 
 
@@ -111,9 +112,14 @@ static i64 sys_getcwd(u64 arg[]) {
     return do_getcwd(user_buf, len);
 }
 
+static i64 sys_mkdir(u64 arg[]) {
+    const char* user_path = (const char*) arg[0];
+    return do_path(user_path, make_vfs_dir);
+}
+
 static i64 sys_unlink(u64 arg[]) {
     const char* user_path = (const char*) arg[0];
-    return do_unlink(user_path);
+    return do_path(user_path, unlink_vfs_file);
 }
 
 static i64 sys_link(u64 arg[]) {
@@ -175,6 +181,7 @@ static i64 (*syscalls[]) (u64 arg[]) = {
     [SYS_LINK]          = sys_link,
     [SYS_SYMLINK]       = sys_symlink,
     [SYS_READLINK]      = sys_readlink,
+    [SYS_MKDIR]         = sys_mkdir,
     [SYS_GET_DIR_ENTRY] = sys_get_dir_entry,
     [SYS_DUP]           = sys_dup,
     [SYS_PIPE]          = sys_pipe,

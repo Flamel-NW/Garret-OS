@@ -35,6 +35,7 @@ i32 lookup_parent(char* path, struct inode** node_store, char** sub_path_store);
 
 i32 open_vfs_file(char* path, u32 open_flags, struct inode** node_store);
 i32 close_vfs_file(struct inode* node);
+i32 make_vfs_dir(char* path);
 i32 link_vfs_file(char* old_path, char* new_path);
 i32 symlink_vfs_file(const char* target, char* path);
 i32 readlink_vfs_file(char* path, struct iobuf* iob);

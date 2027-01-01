@@ -11,7 +11,7 @@ i32 do_open(const char* user_path, u32 open_flags);
 i32 do_pipe(i32 user_fds[2]);
 i32 do_link(const char* user_target, const char* user_path, bool symbolic);
 i32 do_readlink(const char* user_path, char* user_buf, u64 len);
-i32 do_unlink(const char* user_path);
+i32 do_path(const char* user_path, i32 (*op)(char* path));
 i32 do_read(i32 fd, void* user_buf, u64 len);
 i32 do_write(i32 fd, const void* user_buf, u64 len);
 i32 do_fstat(i32 fd, struct stat* user_stat);

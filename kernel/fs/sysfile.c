@@ -153,7 +153,8 @@ i32 do_readlink(const char* user_path, char* user_buf, u64 len) {
     return ret;
 }
 
-i32 do_unlink(const char* user_path) {
+// 单路径操作共用临时页。复制完成后先释放地址空间锁，再进入 VFS。
+i32 do_path(const char* user_path, i32 (*op)(char* path)) {
     struct vm_manager* vmm = g_curr_proc->vmm;
     if (!vmm || !user_path)
         return -E_INVAL;
@@ -168,7 +169,7 @@ i32 do_unlink(const char* user_path) {
     unlock_vmm(vmm);
 
     if (!ret)
-        ret = unlink_vfs_file(path);
+        ret = op(path);
     free_page(page);
     return ret;
 }

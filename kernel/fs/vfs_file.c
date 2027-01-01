@@ -56,6 +56,32 @@ i32 close_vfs_file(struct inode* node) {
     return 0;
 }
 
+i32 make_vfs_dir(char* path) {
+    if (!path)
+        return -E_INVAL;
+
+    // 目录操作允许末尾斜杠，去掉后仍按原路径解析父目录。
+    u64 len = strlen(path);
+    while (len && path[len - 1] == '/')
+        path[--len] = '\0';
+
+    struct inode* dir;
+    char* name;
+    i32 ret = lookup_parent(path, &dir, &name);
+    if (ret)
+        return ret;
+
+    if (!strcmp(name, ".") || !strcmp(name, ".."))
+        ret = -E_INVAL;
+    else if (!dir->ops->mkdir)
+        ret = -E_UNIMP;
+    else
+        ret = mkdir_inode(dir, name);
+
+    dec_inode_ref_count(dir);
+    return ret;
+}
+
 i32 link_vfs_file(char* old_path, char* new_path) {
     struct inode* target;
     i32 ret = lookup_path(old_path, O_NOFOLLOW, &target);

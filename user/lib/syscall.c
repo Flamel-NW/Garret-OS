@@ -96,6 +96,10 @@ i32 sys_getcwd(char* buf, u64 len) {
     return syscall(SYS_GETCWD, (u64) buf, len, 0, 0, 0);
 }
 
+i32 sys_mkdir(const char* path) {
+    return syscall(SYS_MKDIR, (u64) path, 0, 0, 0, 0);
+}
+
 i32 sys_unlink(const char* path) {
     return syscall(SYS_UNLINK, (u64) path, 0, 0, 0, 0);
 }
