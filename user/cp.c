@@ -13,25 +13,39 @@ static i32 copy_file(i32 src_fd, const char* target) {
     if ((src.st_mode & S_IFMT) != S_IFREG)
         return (src.st_mode & S_IFMT) == S_IFDIR ? -E_IS_DIR : -E_INVAL;
 
-    // 同一卷上不同路径可能经软链接或硬链接指向源文件。比较后只截断已检查的描述符。
-    i32 fd = sys_open(target, O_WRONLY | O_CREATE);
+    // 用独占创建区分新旧目标，失败时只能清理本次创建的文件。
+    i32 fd = sys_open(target, O_WRONLY | O_CREATE | O_EXCL);
+    bool created = fd >= 0;
+    if (fd == -E_EXISTS)
+        fd = sys_open(target, O_WRONLY);
     if (fd < 0)
         return fd;
+
+    // 不同路径可能经软链接或硬链接指向源文件。只调整已核对过的描述符。
     struct stat dst;
     ret = sys_fstat(fd, &dst);
-    if (!ret && src.st_ino == dst.st_ino)
+    if (!ret && ((dst.st_mode & S_IFMT) != S_IFREG || src.st_ino == dst.st_ino))
         ret = -E_INVAL;
-    if (!ret && dst.st_size)
-        ret = sys_ftruncate(fd, 0);
+    // 写入前一次申请所需块。扩展失败时 iFAT 归还新增块，原长度和内容仍有效。
+    if (!ret && src.st_size != dst.st_size)
+        ret = sys_ftruncate(fd, src.st_size);
 
     char buf[4096];
-    while (!ret) {
-        i32 len = sys_read(src_fd, buf, sizeof(buf));
+    u64 remaining = src.st_size;
+    while (!ret && remaining) {
+        i32 len = sys_read(src_fd, buf, remaining < sizeof(buf) ? remaining : sizeof(buf));
         if (len <= 0) {
-            ret = len;
+            // 源在复制期间缩短，目标不能保留预分配区域或旧文件的尾部。
+            ret = len < 0 ? len : sys_ftruncate(fd, src.st_size - remaining);
             break;
         }
         ret = write_all(fd, buf, len);
+        remaining -= len;
+    }
+    if (ret && created) {
+        i32 error = sys_unlink(target);
+        if (error && error != -E_NOENT)
+            report_file_error("cp: cannot remove ", target, error);
     }
     i32 close_ret = sys_close(fd);
     return ret ? ret : close_ret;
