@@ -138,6 +138,12 @@ static i64 sys_unlink(u64 arg[]) {
     return do_path(user_path, unlink_vfs_file);
 }
 
+static i64 sys_unlink_if_same(u64 arg[]) {
+    const char* user_path = (const char*) arg[0];
+    i32 fd = (i32) arg[1];
+    return do_unlink_if_same(user_path, fd);
+}
+
 static i64 sys_link(u64 arg[]) {
     const char* user_old_path = (const char*) arg[0];
     const char* user_new_path = (const char*) arg[1];
@@ -211,6 +217,7 @@ static i64 (*syscalls[]) (u64 arg[]) = {
     [SYS_RENAME]        = sys_rename,
     [SYS_DUP]           = sys_dup,
     [SYS_PIPE]          = sys_pipe,
+    [SYS_UNLINK_IF_SAME] = sys_unlink_if_same,
 };
 
 void syscall() {

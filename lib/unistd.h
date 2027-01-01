@@ -41,6 +41,7 @@
 #define SYS_RENAME          129
 #define SYS_DUP             130
 #define SYS_PIPE            131
+#define SYS_UNLINK_IF_SAME  132
 
 /* SYS_FORK flags */
 #define CLONE_VM            0x00000001  // set if VM shared between processes

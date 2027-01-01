@@ -42,6 +42,7 @@ i32 symlink_vfs_file(char* target, char* path);
 i32 rename_vfs_file(char* old_path, char* new_path);
 i32 readlink_vfs_file(char* path, struct iobuf* iob);
 i32 unlink_vfs_file(char* path);
+i32 unlink_vfs_file_if_same(char* path, struct inode* expected);
 
 i32 get_bootfs(struct inode** node_store);
 i32 set_bootfs(char* fs_name);

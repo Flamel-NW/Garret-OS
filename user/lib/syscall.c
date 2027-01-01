@@ -116,6 +116,10 @@ i32 sys_unlink(const char* path) {
     return syscall(SYS_UNLINK, (u64) path, 0, 0, 0, 0);
 }
 
+i32 sys_unlink_if_same(const char* path, i32 fd) {
+    return syscall(SYS_UNLINK_IF_SAME, (u64) path, (u64) fd, 0, 0, 0);
+}
+
 i32 sys_rename(const char* old_path, const char* new_path) {
     return syscall(SYS_RENAME, (u64) old_path, (u64) new_path, 0, 0, 0);
 }

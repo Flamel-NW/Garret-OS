@@ -193,6 +193,10 @@ i32 readlink_vfs_file(char* path, struct iobuf* iob) {
 }
 
 i32 unlink_vfs_file(char* path) {
+    return unlink_vfs_file_if_same(path, NULL);
+}
+
+i32 unlink_vfs_file_if_same(char* path, struct inode* expected) {
     struct inode* dir;
     char* name;
     i32 ret = lookup_parent(path, &dir, &name);
@@ -204,7 +208,7 @@ i32 unlink_vfs_file(char* path) {
     else if (!dir->ops->unlink)
         ret = -E_UNIMP;
     else
-        ret = unlink_inode(dir, name);
+        ret = unlink_inode(dir, name, expected);
 
     dec_inode_ref_count(dir);
     return ret;

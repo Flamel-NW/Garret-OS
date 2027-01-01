@@ -505,6 +505,28 @@ i32 truncate_file(i32 fd, i64 len) {
     return ret;
 }
 
+i32 unlink_file_if_same(char* path, i32 fd) {
+    struct file_manager* fm = g_curr_proc->fm;
+    struct file* file;
+
+    down(&fm->sem);
+    i32 ret = get_fd_entry(fd, &file);
+    if (ret) {
+        up(&fm->sem);
+        return ret;
+    }
+    // 查找父目录和删除期间保持文件打开，避免并发关闭后 inode 被回收复用。
+    acquire_fd_entry(file);
+    up(&fm->sem);
+
+    ret = unlink_vfs_file_if_same(path, file->node);
+
+    down(&fm->sem);
+    release_fd_entry(file);
+    up(&fm->sem);
+    return ret;
+}
+
 i32 get_file_dir_entry(i32 fd, struct dirent* dirent) {
     if (!dirent || dirent->offset < 0)
         return -E_INVAL;

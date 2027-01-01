@@ -53,7 +53,7 @@ static i32 copy_file(const struct source_file* src, const char* target) {
         remaining -= len;
     }
     if (ret && created) {
-        i32 error = sys_unlink(target);
+        i32 error = sys_unlink_if_same(target, fd);
         if (error && error != -E_NOENT)
             report_file_error("cp: cannot remove ", target, error);
     }

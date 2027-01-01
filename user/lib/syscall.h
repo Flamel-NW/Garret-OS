@@ -33,6 +33,8 @@ i32 sys_getcwd(char* buf, u64 len);
 i32 sys_mkdir(const char* path);
 i32 sys_rmdir(const char* path);
 i32 sys_unlink(const char* path);
+// 仅当末级目录项仍指向 fd 打开的文件时删除，否则返回 -E_NOENT。
+i32 sys_unlink_if_same(const char* path, i32 fd);
 i32 sys_rename(const char* old_path, const char* new_path);
 i32 sys_link(const char* old_path, const char* new_path);
 i32 sys_symlink(const char* target, const char* path);

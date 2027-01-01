@@ -28,7 +28,7 @@ static i32 ifat_mkdir(struct inode* node, const char* name);
 static i32 ifat_rmdir(struct inode* node, const char* name);
 static i32 ifat_link(struct inode* node, const char* name, struct inode* target);
 static i32 ifat_symlink(struct inode* node, const char* name, const char* target);
-static i32 ifat_unlink(struct inode* node, const char* name);
+static i32 ifat_unlink(struct inode* node, const char* name, struct inode* expected);
 static i32 ifat_rename(struct inode* old_dir, const char* old_name,
         struct inode* new_dir, const char* new_name);
 static i32 ifat_get_path(struct inode* node, struct iobuf* iob);
@@ -1180,7 +1180,7 @@ static i32 ifat_rmdir(struct inode* node, const char* name) {
     return ret;
 }
 
-static i32 ifat_unlink(struct inode* node, const char* name) {
+static i32 ifat_unlink(struct inode* node, const char* name, struct inode* expected) {
     struct ifat_fs* ifat = fs2ifat(node->fs);
     struct ifat_inode* info = inode2ifat(node);
     struct inode* target = NULL;
@@ -1190,8 +1190,11 @@ static i32 ifat_unlink(struct inode* node, const char* name) {
     down(&ifat->sem);
     i32 ret = lookup_ifat_dir_entry_nolock(ifat, info, name, &ino, &index);
     if (!ret) {
+        // 打开的 inode 在活动表中唯一。核对身份和删除目录项必须共用一次卷锁。
         if (index < 2)
             ret = -E_INVAL;
+        else if (expected && ifat->active_inodes[ino] != expected)
+            ret = -E_NOENT;
         else if (ifat->inode_table[ino].type == S_IFDIR)
             ret = -E_IS_DIR;
         else

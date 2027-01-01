@@ -37,7 +37,8 @@ static i32 copy_path(struct vm_manager* vmm, char* dst, const char* src) {
     return -E_TOO_BIG;
 }
 
-i32 do_open(const char* user_path, u32 open_flags) {
+// 单路径操作共用临时页。复制完成后先释放地址空间锁，再进入 VFS。
+static i32 copy_path_page(const char* user_path, struct page** page_store) {
     struct vm_manager* vmm = g_curr_proc->vmm;
     if (!vmm || !user_path)
         return -E_INVAL;
@@ -51,8 +52,19 @@ i32 do_open(const char* user_path, u32 open_flags) {
     i32 ret = copy_path(vmm, path, user_path);
     unlock_vmm(vmm);
 
-    if (!ret)
-        ret = open_file(path, open_flags);
+    if (ret)
+        free_page(page);
+    else
+        *page_store = page;
+    return ret;
+}
+
+i32 do_open(const char* user_path, u32 open_flags) {
+    struct page* page;
+    i32 ret = copy_path_page(user_path, &page);
+    if (ret)
+        return ret;
+    ret = open_file((char*) page2va(page), open_flags);
     free_page(page);
     return ret;
 }
@@ -126,23 +138,19 @@ i32 do_paths(const char* user_target, const char* user_path, i32 (*op)(char*, ch
 
 i32 do_readlink(const char* user_path, char* user_buf, u64 len) {
     struct vm_manager* vmm = g_curr_proc->vmm;
-    if (!vmm || !user_path || !user_buf || !len)
+    if (!user_buf || !len)
         return -E_INVAL;
 
-    struct page* page = alloc_page();
-    if (!page)
-        return -E_NO_MEM;
-
+    struct page* page;
+    i32 ret = copy_path_page(user_path, &page);
+    if (ret)
+        return ret;
     char* path = (char*) page2va(page);
-    lock_vmm(vmm);
-    i32 ret = copy_path(vmm, path, user_path);
-    unlock_vmm(vmm);
 
     // 查找结束后原路径不再使用，复用该页存放目标，只写回实际读出的字节。
     struct iobuf iob;
     init_iobuf(&iob, path, len < MAX_FILE_PATH_LEN ? len : MAX_FILE_PATH_LEN, 0);
-    if (!ret)
-        ret = readlink_vfs_file(path, &iob);
+    ret = readlink_vfs_file(path, &iob);
     if (!ret) {
         u64 copied = iobuf_used(&iob);
         lock_vmm(vmm);
@@ -153,23 +161,22 @@ i32 do_readlink(const char* user_path, char* user_buf, u64 len) {
     return ret;
 }
 
-// 单路径操作共用临时页。复制完成后先释放地址空间锁，再进入 VFS。
 i32 do_path(const char* user_path, i32 (*op)(char* path)) {
-    struct vm_manager* vmm = g_curr_proc->vmm;
-    if (!vmm || !user_path)
-        return -E_INVAL;
+    struct page* page;
+    i32 ret = copy_path_page(user_path, &page);
+    if (ret)
+        return ret;
+    ret = op((char*) page2va(page));
+    free_page(page);
+    return ret;
+}
 
-    struct page* page = alloc_page();
-    if (!page)
-        return -E_NO_MEM;
-
-    char* path = (char*) page2va(page);
-    lock_vmm(vmm);
-    i32 ret = copy_path(vmm, path, user_path);
-    unlock_vmm(vmm);
-
-    if (!ret)
-        ret = op(path);
+i32 do_unlink_if_same(const char* user_path, i32 fd) {
+    struct page* page;
+    i32 ret = copy_path_page(user_path, &page);
+    if (ret)
+        return ret;
+    ret = unlink_file_if_same((char*) page2va(page), fd);
     free_page(page);
     return ret;
 }
