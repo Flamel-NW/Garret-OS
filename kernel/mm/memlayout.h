@@ -90,12 +90,12 @@ static inline bool user_access(u64 begin, u64 end) {
 }
 
 static inline u64 pa2va(u64 pa) {
-    ASSERT(pa > DRAM_BEGIN_PA && pa < DRAM_END_PA);
+    ASSERT(pa >= DRAM_BEGIN_PA && pa < DRAM_END_PA);
     return pa + VA_PA_OFFSET;
 }
 
 static inline u64 va2pa(u64 va) {
-    ASSERT(va > DRAM_BEGIN_VA && va < DRAM_END_VA);
+    ASSERT(va >= DRAM_BEGIN_VA && va < DRAM_END_VA);
     return va - VA_PA_OFFSET;
 }
 

@@ -146,14 +146,8 @@ void free_range(pte_t* p_gpt, u64 start, u64 end);
 //              CALL GRAPH: copy_vmm -> dup_vmm -> copy_range
 i32 copy_range(pte_t* from, pte_t* to, u64 start, u64 end);
 
-// va2pa_mmu - Simulate RISC-V MMU address translation process with debug output
-// This function walks through the 3-level page table (Sv39) to translate
-// a virtual address to a physical address, exactly as the MMU hardware does.
-// It prints detailed information about each step of the translation process.
-//
-// @p_gpt: pointer to the Gigapage Table (root of page table)
-// @va: virtual address to translate
-// @return: physical address if translation succeeds, 0 if translation fails
+// 调试用 Sv39 地址翻译。只检查页表结构，不模拟当前特权级的访问权限。
+// 返回物理地址，翻译失败返回 0。
 u64 va2pa_mmu(pte_t* p_gpt, u64 va);
 
 #endif // __KERNEL_MM_PMM_H__

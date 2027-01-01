@@ -400,138 +400,38 @@ static void test_page() {
     putstr("test_page() succeed!\n\n");
 }
 
-// va2pa_mmu - Simulate RISC-V MMU address translation process with debug output
-// This function walks through the 3-level page table (Sv39) to translate
-// a virtual address to a physical address, exactly as the MMU hardware does.
-//
-// RISC-V Sv39 page table structure:
-// - Level 1: GPT (Gigapage Table) - 512 entries, indexed by VPN[2] (bits 30:38)
-// - Level 2: MPT (Megapage Table) - 512 entries, indexed by VPN[1] (bits 21:29)
-// - Level 3: PT  (Page Table)     - 512 entries, indexed by VPN[0] (bits 12:20)
-//
-// @p_gpt: pointer to the Gigapage Table (root of page table)
-// @va: virtual address to translate
-// @return: physical address if translation succeeds, 0 if translation fails
+// 调试用 Sv39 地址翻译。只检查页表结构，不模拟当前特权级的访问权限。
+// 返回物理地址，翻译失败返回 0。
 u64 va2pa_mmu(pte_t* p_gpt, u64 va) {
-    if (!p_gpt) {
-        putstr("[MMU] Error: p_gpt is NULL\n");
+    // 高位必须与虚拟地址的符号位一致。
+    u64 high = va >> (GPTX_SHIFT + PT_SHIFT - 1);
+    if (!p_gpt || (high && high != UINT64_MAX >> (GPTX_SHIFT + PT_SHIFT - 1)))
         return 0;
+
+    putstr("[MMU] VA = 0x"); put_u64(va, 16); putch('\n');
+    pte_t* table = p_gpt;
+    for (i32 shift = GPTX_SHIFT; shift >= PTX_SHIFT; shift -= PT_SHIFT) {
+        u64 index = (va >> shift) & (PT_SIZE - 1);
+        pte_t pte = table[index];
+        putstr("  PTE["); put_u64(index, 10); putstr("] = 0x"); put_u64(pte, 16); putch('\n');
+        if (!(pte & PTE_V) || (pte >> 54) || ((pte & PTE_W) && !(pte & PTE_R)))
+            return 0;
+
+        u64 pa = pte2ppn(pte) << PAGE_SHIFT;
+        if (pte & (PTE_R | PTE_X)) {
+            // 启动直接映射在根表就是叶子，低 30 位均来自虚拟地址。
+            u64 mask = (1ULL << shift) - 1;
+            if (pa & mask)
+                return 0;
+            pa |= va & mask;
+            putstr("  PA = 0x"); put_u64(pa, 16); putch('\n');
+            return pa;
+        }
+
+        if (shift == PTX_SHIFT || (pte & (PTE_U | PTE_A | PTE_D)) ||
+                pa < DRAM_BEGIN_PA || pa >= DRAM_END_PA)
+            return 0;
+        table = (pte_t*) pa2va(pa);
     }
-
-    putstr("\n=== RISC-V MMU Address Translation ===\n");
-    putstr("Virtual Address: 0x"); put_u64(va, 16); putch('\n');
-
-    // Extract VPN and offset from virtual address
-    u64 vpn2 = get_gptx(va);      // VPN[2] - bits 30:38
-    u64 vpn1 = get_mptx(va);      // VPN[1] - bits 21:29
-    u64 vpn0 = get_ptx(va);       // VPN[0] - bits 12:20
-    u64 offset = get_offset(va);  // offset - bits 0:11
-
-    putstr("\n[Step 1] Extract VPN and offset:\n");
-    putstr("  VPN[2] = 0x"); put_u64(vpn2, 16); putstr(" (bits 30:38)\n");
-    putstr("  VPN[1] = 0x"); put_u64(vpn1, 16); putstr(" (bits 21:29)\n");
-    putstr("  VPN[0] = 0x"); put_u64(vpn0, 16); putstr(" (bits 12:20)\n");
-    putstr("  offset = 0x"); put_u64(offset, 16); putstr(" (bits 0:11)\n");
-
-    // Level 1: GPT (Gigapage Table)
-    putstr("\n[Step 2] Level 1 - GPT (Gigapage Table):\n");
-    putstr("  GPT base VA: 0x"); put_u64((u64) p_gpt, 16); putch('\n');
-    // GPT 的物理地址可以通过 va2page 获取
-    struct page* gpt_page = va2page((u64) p_gpt);
-    u64 gpt_pa = page2pa(gpt_page);
-    putstr("  GPT base PA: 0x"); put_u64(gpt_pa, 16); putch('\n');
-    putstr("  Index (VPN[2]): "); put_u64(vpn2, 10); putch('\n');
-
-    if (vpn2 >= PT_SIZE) {
-        putstr("  ERROR: Invalid VPN[2] index\n");
-        return 0;
-    }
-    
-    pte_t gpte = p_gpt[vpn2];
-    putstr("  GPT["); put_u64(vpn2, 10); putstr("] = 0x"); put_u64(gpte, 16); putch('\n');
-
-    if (!(gpte & PTE_V)) {
-        putstr("  ERROR: GPT entry not valid (PTE_V = 0)\n");
-        return 0;
-    }
-
-    // Extract PPN from GPT entry and get MPT base address
-    ppn_t gpt_ppn = pte2ppn(gpte);
-    u64 mpt_pa = gpt_ppn << PAGE_SHIFT;
-    u64 mpt_va = pa2va(mpt_pa);
-    pte_t* p_mpt = (pte_t*) mpt_va;
-    
-    putstr("  PPN from GPT: 0x"); put_u64(gpt_ppn, 16); putch('\n');
-    putstr("  MPT base PA: 0x"); put_u64(mpt_pa, 16); putch('\n');
-    putstr("  MPT base VA: 0x"); put_u64(mpt_va, 16); putch('\n');
-
-    // Level 2: MPT (Megapage Table)
-    putstr("\n[Step 3] Level 2 - MPT (Megapage Table):\n");
-    putstr("  Index (VPN[1]): "); put_u64(vpn1, 10); putch('\n');
-
-    if (vpn1 >= PT_SIZE) {
-        putstr("  ERROR: Invalid VPN[1] index\n");
-        return 0;
-    }
-    
-    pte_t mpte = p_mpt[vpn1];
-    putstr("  MPT["); put_u64(vpn1, 10); putstr("] = 0x"); put_u64(mpte, 16); putch('\n');
-
-    if (!(mpte & PTE_V)) {
-        putstr("  ERROR: MPT entry not valid (PTE_V = 0)\n");
-        return 0;
-    }
-
-    // Extract PPN from MPT entry and get PT base address
-    ppn_t mpt_ppn = pte2ppn(mpte);
-    u64 pt_pa = mpt_ppn << PAGE_SHIFT;
-    u64 pt_va = pa2va(pt_pa);
-    pte_t* p_pt = (pte_t*) pt_va;
-    
-    putstr("  PPN from MPT: 0x"); put_u64(mpt_ppn, 16); putch('\n');
-    putstr("  PT base PA: 0x"); put_u64(pt_pa, 16); putch('\n');
-    putstr("  PT base VA: 0x"); put_u64(pt_va, 16); putch('\n');
-
-    // Level 3: PT (Page Table)
-    putstr("\n[Step 4] Level 3 - PT (Page Table):\n");
-    putstr("  Index (VPN[0]): "); put_u64(vpn0, 10); putch('\n');
-
-    if (vpn0 >= PT_SIZE) {
-        putstr("  ERROR: Invalid VPN[0] index\n");
-        return 0;
-    }
-    
-    pte_t pte = p_pt[vpn0];
-    putstr("  PT["); put_u64(vpn0, 10); putstr("] = 0x"); put_u64(pte, 16); putch('\n');
-
-    if (!(pte & PTE_V)) {
-        putstr("  ERROR: PT entry not valid (PTE_V = 0)\n");
-        return 0;
-    }
-
-    // Extract PPN from final PTE
-    ppn_t pt_ppn = pte2ppn(pte);
-    
-    putstr("  PPN from PT: 0x"); put_u64(pt_ppn, 16); putch('\n');
-    putstr("  Flags: ");
-    if (pte & PTE_R) putstr("R ");
-    if (pte & PTE_W) putstr("W ");
-    if (pte & PTE_X) putstr("X ");
-    if (pte & PTE_U) putstr("U ");
-    if (pte & PTE_G) putstr("G ");
-    if (pte & PTE_A) putstr("A ");
-    if (pte & PTE_D) putstr("D ");
-    putch('\n');
-
-    // Construct physical address: PPN[2:0] | offset
-    u64 ppn = pt_ppn;
-    u64 pa = (ppn << PAGE_SHIFT) | offset;
-
-    putstr("\n[Result] Physical Address:\n");
-    putstr("  PA = (PPN << 12) | offset\n");
-    putstr("  PA = (0x"); put_u64(ppn, 16); putstr(" << 12) | 0x"); put_u64(offset, 16); putstr("\n");
-    putstr("  PA = 0x"); put_u64(pa, 16); putstr("\n");
-    putstr("========================================\n\n");
-
-    return pa;
+    return 0;
 }
