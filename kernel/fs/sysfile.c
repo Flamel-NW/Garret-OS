@@ -58,7 +58,7 @@ i32 do_open(const char* user_path, u32 open_flags) {
 }
 
 // 调用方持有 vmm 锁。先补齐可写页，返回从起点开始连续可写的字节数。
-static u64 prepare_pipe_output(struct vm_manager* vmm, void* dst, u64 len) {
+static u64 prepare_user_output(struct vm_manager* vmm, void* dst, u64 len) {
     u64 ready = 0;
     while (ready < len) {
         u64 addr = (u64) dst + ready;
@@ -84,7 +84,7 @@ i32 do_pipe(i32 user_fds[2]) {
 
     // 数组可能跨页，先确认两端都能写回，避免只写入第一个描述符。
     lock_vmm(vmm);
-    bool copied = prepare_pipe_output(vmm, user_fds, sizeof(fds)) == sizeof(fds) &&
+    bool copied = prepare_user_output(vmm, user_fds, sizeof(fds)) == sizeof(fds) &&
                   copy_to_user(vmm, user_fds, fds, sizeof(fds));
     unlock_vmm(vmm);
     if (!copied) {
@@ -188,16 +188,8 @@ i32 do_read(i32 fd, void* user_buf, u64 len) {
 
     struct stat stat;
     bool is_pipe = !fstat_file(fd, &stat) && (stat.st_mode & S_IFMT) == S_IFIFO;
-    if (is_pipe) {
-        // 管道读出的数据无法退回。只准备一批数据的目标页，阻塞时不持有 vmm 锁。
-        if (len > PIPE_BUF_SIZE)
-            len = PIPE_BUF_SIZE;
-        lock_vmm(vmm);
-        len = prepare_pipe_output(vmm, user_buf, len);
-        unlock_vmm(vmm);
-        if (!len)
-            return -E_INVAL;
-    }
+    if (is_pipe && len > PIPE_BUF_SIZE)
+        len = PIPE_BUF_SIZE;
 
     struct page* page = alloc_page();
     if (!page)
@@ -213,11 +205,20 @@ i32 do_read(i32 fd, void* user_buf, u64 len) {
         u64 size = remaining < PAGE_SIZE ? remaining : PAGE_SIZE;
         u64 copied;
 
-        ret = read_file(fd, buf, size, &copied);
+        // 先确认能写回的范围，再推进文件偏移或消费输入。阻塞期间不持有 vmm 锁。
+        lock_vmm(vmm);
+        u64 ready = prepare_user_output(vmm, dst + total, size);
+        unlock_vmm(vmm);
+        if (!ready) {
+            ret = -E_INVAL;
+            break;
+        }
+
+        ret = read_file(fd, buf, ready, &copied);
         if (!copied)
             break;
 
-        ASSERT(copied <= size);
+        ASSERT(copied <= ready);
         lock_vmm(vmm);
         if (copy_to_user(vmm, dst + total, buf, copied))
             total += copied;
@@ -226,7 +227,7 @@ i32 do_read(i32 fd, void* user_buf, u64 len) {
         unlock_vmm(vmm);
 
         // 写端仍打开时，再次读取空管道会阻塞。
-        if (ret || is_pipe)
+        if (ret || is_pipe || ready < size)
             break;
     }
 
