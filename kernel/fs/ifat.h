@@ -36,7 +36,7 @@ struct ifat_super {
 struct ifat_disk_inode {
     u64 size;
     u32 first_block;    // 空文件为 0
-    u16 type;           // 0 为空闲，已分配时为 S_IFREG 或 S_IFDIR
+    u16 type;           // 0 为空闲，已分配时为 S_IFREG、S_IFDIR 或 S_IFLNK
     u16 nlinks;
 };
 

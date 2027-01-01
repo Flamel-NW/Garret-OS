@@ -25,6 +25,7 @@ static i32 ifat_lookup(struct inode* node, char* name, struct inode** node_store
 static i32 ifat_get_dir_entry(struct inode* node, struct iobuf* iob);
 static i32 ifat_create(struct inode* node, const char* name, bool excl, struct inode** node_store);
 static i32 ifat_link(struct inode* node, const char* name, struct inode* target);
+static i32 ifat_symlink(struct inode* node, const char* name, const char* target);
 static i32 ifat_unlink(struct inode* node, const char* name);
 static i32 ifat_get_path(struct inode* node, struct iobuf* iob);
 
@@ -45,6 +46,7 @@ static const struct inode_ops g_ifat_file_ops = {
     .get_dir_entry = ifat_get_dir_entry,
     .create = ifat_create,
     .link = ifat_link,
+    .symlink = ifat_symlink,
     .unlink = ifat_unlink,
     .get_path = ifat_get_path,
 };
@@ -65,6 +67,7 @@ static const struct inode_ops g_ifat_dir_ops = {
     .get_dir_entry = ifat_get_dir_entry,
     .create = ifat_create,
     .link = ifat_link,
+    .symlink = ifat_symlink,
     .unlink = ifat_unlink,
     .get_path = ifat_get_path,
 };
@@ -90,7 +93,7 @@ static i32 load_ifat_inode_nolock(struct fs* fs, u32 ino, struct inode** node_st
             inode2ifat(node)->reclaim_count++;
     } else {
         const struct inode_ops* ops;
-        if (disk_inode->type == S_IFREG)
+        if (disk_inode->type == S_IFREG || disk_inode->type == S_IFLNK)
             ops = &g_ifat_file_ops;
         else if (disk_inode->type == S_IFDIR)
             ops = &g_ifat_dir_ops;
@@ -145,6 +148,8 @@ static i32 ifat_open(struct inode* node, u32 open_flags) {
     u32 mode = open_flags & O_ACCMODE;
     if (type == S_IFDIR && (mode != O_RDONLY || (open_flags & (O_APPEND | O_TRUNC))))
         return -E_IS_DIR;
+    if (type == S_IFLNK && (mode != O_RDONLY || (open_flags & (O_APPEND | O_TRUNC))))
+        return -E_INVAL;
     return 0;
 }
 
@@ -398,7 +403,9 @@ static i32 ifat_write(struct inode* node, struct iobuf* iob) {
     struct ifat_fs* ifat = fs2ifat(node->fs);
 
     down(&ifat->sem);
-    i32 ret = io_ifat_inode_nolock(ifat, inode2ifat(node), iob, true);
+    struct ifat_inode* info = inode2ifat(node);
+    i32 ret = info->disk_inode->type == S_IFREG
+        ? io_ifat_inode_nolock(ifat, info, iob, true) : -E_INVAL;
     up(&ifat->sem);
     return ret;
 }
@@ -420,7 +427,7 @@ static i32 ifat_try_seek(struct inode* node, i64 offset) {
 
     down(&ifat->sem);
     i32 ret = -E_SEEK;
-    if (inode2ifat(node)->disk_inode->type == S_IFREG)
+    if (inode2ifat(node)->disk_inode->type != S_IFDIR)
         ret = check_ifat_size(ifat, offset);
     up(&ifat->sem);
     return ret;
@@ -471,7 +478,7 @@ static i32 ifat_truncate(struct inode* node, i64 len) {
     struct ifat_inode* info = inode2ifat(node);
 
     down(&ifat->sem);
-    i32 ret = -E_IS_DIR;
+    i32 ret = info->disk_inode->type == S_IFDIR ? -E_IS_DIR : -E_INVAL;
     if (info->disk_inode->type == S_IFREG)
         ret = truncate_ifat_inode_nolock(ifat, info, len);
     up(&ifat->sem);
@@ -514,7 +521,8 @@ static i32 read_ifat_dir_entry_nolock(struct ifat_fs* ifat, struct ifat_inode* i
         return -E_INVAL;
 
     const struct ifat_disk_inode* target = &ifat->inode_table[entry->ino];
-    if (!target->nlinks || (target->type != S_IFREG && target->type != S_IFDIR))
+    if (!target->nlinks || (target->type != S_IFREG && target->type != S_IFDIR &&
+            target->type != S_IFLNK))
         return -E_INVAL;
 
     if (index == 0) {
@@ -786,8 +794,8 @@ static i32 ifat_get_dir_entry(struct inode* node, struct iobuf* iob) {
     return move_iobuf(iob, entry.name, len, true, NULL);
 }
 
-// 只分配普通文件的磁盘 inode，调用方已持有卷锁。
-static i32 alloc_ifat_disk_inode_nolock(struct ifat_fs* ifat, u32* ino_store) {
+// 调用方持有卷锁，负责在目录项创建失败时归还槽位。
+static i32 alloc_ifat_disk_inode_nolock(struct ifat_fs* ifat, u16 type, u32* ino_store) {
     for (u32 ino = IFAT_ROOT_INO + 1; ino < IFAT_INODE_COUNT; ino++) {
         struct ifat_disk_inode* disk_inode = &ifat->inode_table[ino];
         if (disk_inode->type)
@@ -795,7 +803,7 @@ static i32 alloc_ifat_disk_inode_nolock(struct ifat_fs* ifat, u32* ino_store) {
 
         ASSERT(!ifat->active_inodes[ino]);
         *disk_inode = (struct ifat_disk_inode) {
-            .type = S_IFREG,
+            .type = type,
             .nlinks = 1,
         };
         *ino_store = ino;
@@ -805,10 +813,23 @@ static i32 alloc_ifat_disk_inode_nolock(struct ifat_fs* ifat, u32* ino_store) {
 }
 
 // 目录项可能跨块。追加失败时只需恢复原长度并释放新增块，无需再次访问设备。
-static void undo_ifat_dir_append_nolock(struct ifat_fs* ifat, struct ifat_inode* info, u64 old_size) {
-    u64 keep = roundup(old_size, IFAT_BLOCK_SIZE) / IFAT_BLOCK_SIZE;
-    free_ifat_chain_nolock(ifat, info, keep);
-    info->disk_inode->size = old_size;
+static i32 append_ifat_dir_entry_nolock(struct inode* node, const char* name, u32 ino,
+        struct inode** node_store) {
+    struct ifat_fs* ifat = fs2ifat(node->fs);
+    struct ifat_inode* dir = inode2ifat(node);
+    u64 old_size = dir->disk_inode->size;
+    u64 index = old_size / sizeof(struct ifat_disk_entry);
+
+    i32 ret = write_ifat_dir_entry_nolock(ifat, dir, index, name, ino);
+    // 只有创建并打开普通文件时才需要同时取得 inode 引用。
+    if (!ret && node_store)
+        ret = load_ifat_inode_nolock(node->fs, ino, node_store);
+    if (ret) {
+        u64 keep = roundup(old_size, IFAT_BLOCK_SIZE) / IFAT_BLOCK_SIZE;
+        free_ifat_chain_nolock(ifat, dir, keep);
+        dir->disk_inode->size = old_size;
+    }
+    return ret;
 }
 
 static i32 ifat_create(struct inode* node, const char* name, bool excl, struct inode** node_store) {
@@ -821,28 +842,15 @@ static i32 ifat_create(struct inode* node, const char* name, bool excl, struct i
 
     down(&ifat->sem);
     i32 ret = lookup_ifat_dir_entry_nolock(ifat, info, name, &ino, NULL);
-    bool need_create = ret == -E_NOENT;
-    if (need_create)
-        ret = alloc_ifat_disk_inode_nolock(ifat, &ino);
-    else if (!ret && excl)
-        ret = -E_EXISTS;
-
-    if (ret) {
-        up(&ifat->sem);
-        return ret;
-    }
-
-    u64 old_size = info->disk_inode->size;
-    if (need_create) {
-        u64 index = old_size / sizeof(struct ifat_disk_entry);
-        ret = write_ifat_dir_entry_nolock(ifat, info, index, name, ino);
-    }
-    if (!ret)
-        ret = load_ifat_inode_nolock(node->fs, ino, node_store);
-
-    if (ret && need_create) {
-        undo_ifat_dir_append_nolock(ifat, info, old_size);
-        ifat->inode_table[ino] = (struct ifat_disk_inode) {0};
+    if (ret == -E_NOENT) {
+        ret = alloc_ifat_disk_inode_nolock(ifat, S_IFREG, &ino);
+        if (!ret) {
+            ret = append_ifat_dir_entry_nolock(node, name, ino, node_store);
+            if (ret)
+                ifat->inode_table[ino] = (struct ifat_disk_inode) {0};
+        }
+    } else if (!ret) {
+        ret = excl ? -E_EXISTS : load_ifat_inode_nolock(node->fs, ino, node_store);
     }
     up(&ifat->sem);
     return ret;
@@ -869,14 +877,48 @@ static i32 ifat_link(struct inode* node, const char* name, struct inode* target)
             ret = disk_inode->nlinks == UINT16_MAX ? -E_MAX_LINKS : 0;
     }
 
-    if (!ret) {
-        u64 old_size = dir->disk_inode->size;
-        u64 index = old_size / sizeof(struct ifat_disk_entry);
-        ret = write_ifat_dir_entry_nolock(ifat, dir, index, name, info->ino);
-        if (ret)
-            undo_ifat_dir_append_nolock(ifat, dir, old_size);
-        else
-            disk_inode->nlinks++;
+    if (!ret)
+        ret = append_ifat_dir_entry_nolock(node, name, info->ino, NULL);
+    if (!ret)
+        disk_inode->nlinks++;
+    up(&ifat->sem);
+    return ret;
+}
+
+static i32 ifat_symlink(struct inode* node, const char* name, const char* target) {
+    if (!target || !*target)
+        return -E_INVAL;
+    u64 len = strlen(target);
+    if (len > MAX_FILE_PATH_LEN)
+        return -E_TOO_BIG;
+
+    struct ifat_fs* ifat = fs2ifat(node->fs);
+    struct ifat_inode* dir = inode2ifat(node);
+    u32 ino;
+
+    down(&ifat->sem);
+    i32 ret = lookup_ifat_dir_entry_nolock(ifat, dir, name, NULL, NULL);
+    if (!ret)
+        ret = -E_EXISTS;
+    else if (ret == -E_NOENT)
+        ret = alloc_ifat_disk_inode_nolock(ifat, S_IFLNK, &ino);
+    if (ret) {
+        up(&ifat->sem);
+        return ret;
+    }
+
+    // 先写完目标路径再发布目录项。此时还没有指向新 inode 的外部引用。
+    struct ifat_inode info = { .ino = ino, .disk_inode = &ifat->inode_table[ino] };
+    struct iobuf iob;
+    init_iobuf(&iob, (void*) target, len, 0);
+    ret = io_ifat_inode_nolock(ifat, &info, &iob, true);
+    if (!ret && iob.remaining)
+        ret = -E_UNSPECIFIED;
+    if (!ret)
+        ret = append_ifat_dir_entry_nolock(node, name, ino, NULL);
+    if (ret) {
+        free_ifat_chain_nolock(ifat, &info, 0);
+        *info.disk_inode = (struct ifat_disk_inode) {0};
     }
     up(&ifat->sem);
     return ret;

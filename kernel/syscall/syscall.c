@@ -119,7 +119,20 @@ static i32 sys_unlink(u64 arg[]) {
 static i32 sys_link(u64 arg[]) {
     const char* user_old_path = (const char*) arg[0];
     const char* user_new_path = (const char*) arg[1];
-    return do_link(user_old_path, user_new_path);
+    return do_link(user_old_path, user_new_path, false);
+}
+
+static i32 sys_symlink(u64 arg[]) {
+    const char* user_target = (const char*) arg[0];
+    const char* user_path = (const char*) arg[1];
+    return do_link(user_target, user_path, true);
+}
+
+static i32 sys_readlink(u64 arg[]) {
+    const char* user_path = (const char*) arg[0];
+    char* user_buf = (char*) arg[1];
+    u64 len = arg[2];
+    return do_readlink(user_path, user_buf, len);
 }
 
 static i32 sys_get_dir_entry(u64 arg[]) {
@@ -160,6 +173,8 @@ static i32 (*syscalls[]) (u64 arg[]) = {
     [SYS_GETCWD]        = sys_getcwd,
     [SYS_UNLINK]        = sys_unlink,
     [SYS_LINK]          = sys_link,
+    [SYS_SYMLINK]       = sys_symlink,
+    [SYS_READLINK]      = sys_readlink,
     [SYS_GET_DIR_ENTRY] = sys_get_dir_entry,
     [SYS_DUP]           = sys_dup,
     [SYS_PIPE]          = sys_pipe,

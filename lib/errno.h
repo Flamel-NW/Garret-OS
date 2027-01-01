@@ -31,5 +31,6 @@
 #define E_NO_SPACE          25      // No space left on device
 #define E_PIPE              26      // Broken pipe
 #define E_MAX_LINKS         27      // Too many hard links
+#define E_LOOP              28      // Too many symbolic links
 
 #endif // __LIB_ERRNO_H__

@@ -58,7 +58,7 @@ i32 set_curr_dir(struct inode* dir) {
 
 i32 change_dir(char* path) {
     struct inode* node;
-    i32 ret = lookup_path(path, &node);
+    i32 ret = lookup_path(path, 0, &node);
     if (ret)
         return ret;
 

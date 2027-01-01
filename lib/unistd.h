@@ -31,6 +31,8 @@
 #define SYS_GETCWD          121
 #define SYS_UNLINK          122
 #define SYS_LINK            123
+#define SYS_SYMLINK         124
+#define SYS_READLINK        125
 #define SYS_GET_DIR_ENTRY   128
 #define SYS_DUP             130
 #define SYS_PIPE            131
@@ -50,6 +52,7 @@
 #define O_EXCL              0x00000008  // fail if O_CREATE and file exists
 #define O_TRUNC             0x00000010  // truncate file upon open
 #define O_APPEND            0x00000020  // append on each write
+#define O_NOFOLLOW          0x00000040  // open the final symlink itself for reading
 
 #define FD_STDIN            0           // standard input
 #define FD_STDOUT           1           // standard output
@@ -63,6 +66,7 @@
 #define MAX_DEV_NAME_LEN    31
 #define MAX_FILE_NAME_LEN   255
 #define MAX_FILE_PATH_LEN   4095
+#define MAX_SYMLINK_DEPTH   10
 
 /* SYS_EXEC limits */
 #define MAX_EXEC_ARG_COUNT  32          // includes argv[0], excludes the trailing NULL

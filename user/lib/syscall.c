@@ -104,6 +104,14 @@ i32 sys_link(const char* old_path, const char* new_path) {
     return syscall(SYS_LINK, (u64) old_path, (u64) new_path, 0, 0, 0);
 }
 
+i32 sys_symlink(const char* target, const char* path) {
+    return syscall(SYS_SYMLINK, (u64) target, (u64) path, 0, 0, 0);
+}
+
+i32 sys_readlink(const char* path, char* buf, u64 len) {
+    return syscall(SYS_READLINK, (u64) path, (u64) buf, len, 0, 0);
+}
+
 i32 sys_get_dir_entry(i32 fd, struct dirent* dirent) {
     return syscall(SYS_GET_DIR_ENTRY, fd, (u64) dirent, 0, 0, 0);
 }

@@ -42,6 +42,7 @@ struct inode_ops {
 
     i32 (*create) (struct inode* node, const char* name, bool excl, struct inode** node_store);
     i32 (*link) (struct inode* node, const char* name, struct inode* target);
+    i32 (*symlink) (struct inode* node, const char* name, const char* target);
     i32 (*unlink) (struct inode* node, const char* name);
     i32 (*lookup) (struct inode* node, char* path, struct inode** node_store);
 
@@ -181,6 +182,12 @@ static inline i32 link_inode(struct inode* node, const char* name, struct inode*
     check_inode(target);
     ASSERT(node->ops->link != NULL);
     return node->ops->link(node, name, target);
+}
+
+static inline i32 symlink_inode(struct inode* node, const char* name, const char* target) {
+    check_inode(node);
+    ASSERT(node->ops->symlink != NULL);
+    return node->ops->symlink(node, name, target);
 }
 
 static inline i32 unlink_inode(struct inode* node, const char* name) {

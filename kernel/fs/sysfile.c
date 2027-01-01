@@ -95,32 +95,61 @@ i32 do_pipe(i32 user_fds[2]) {
     return 0;
 }
 
-i32 do_link(const char* user_old_path, const char* user_new_path) {
+i32 do_link(const char* user_target, const char* user_path, bool symbolic) {
     struct vm_manager* vmm = g_curr_proc->vmm;
-    if (!vmm || !user_old_path || !user_new_path)
+    if (!vmm || !user_target || !user_path)
         return -E_INVAL;
 
-    struct page* old_page = alloc_page();
-    if (!old_page)
+    struct page* target_page = alloc_page();
+    if (!target_page)
         return -E_NO_MEM;
-    struct page* new_page = alloc_page();
-    if (!new_page) {
-        free_page(old_page);
+    struct page* path_page = alloc_page();
+    if (!path_page) {
+        free_page(target_page);
         return -E_NO_MEM;
     }
 
-    char* old_path = (char*) page2va(old_page);
-    char* new_path = (char*) page2va(new_page);
+    char* target = (char*) page2va(target_page);
+    char* path = (char*) page2va(path_page);
     lock_vmm(vmm);
-    i32 ret = copy_path(vmm, old_path, user_old_path);
+    i32 ret = copy_path(vmm, target, user_target);
     if (!ret)
-        ret = copy_path(vmm, new_path, user_new_path);
+        ret = copy_path(vmm, path, user_path);
     unlock_vmm(vmm);
 
     if (!ret)
-        ret = link_vfs_file(old_path, new_path);
-    free_page(new_page);
-    free_page(old_page);
+        ret = symbolic ? symlink_vfs_file(target, path) : link_vfs_file(target, path);
+    free_page(path_page);
+    free_page(target_page);
+    return ret;
+}
+
+i32 do_readlink(const char* user_path, char* user_buf, u64 len) {
+    struct vm_manager* vmm = g_curr_proc->vmm;
+    if (!vmm || !user_path || !user_buf || !len)
+        return -E_INVAL;
+
+    struct page* page = alloc_page();
+    if (!page)
+        return -E_NO_MEM;
+
+    char* path = (char*) page2va(page);
+    lock_vmm(vmm);
+    i32 ret = copy_path(vmm, path, user_path);
+    unlock_vmm(vmm);
+
+    // 查找结束后原路径不再使用，复用该页存放目标，只写回实际读出的字节。
+    struct iobuf iob;
+    init_iobuf(&iob, path, len < MAX_FILE_PATH_LEN ? len : MAX_FILE_PATH_LEN, 0);
+    if (!ret)
+        ret = readlink_vfs_file(path, &iob);
+    if (!ret) {
+        u64 copied = iobuf_used(&iob);
+        lock_vmm(vmm);
+        ret = copy_to_user(vmm, user_buf, path, copied) ? (i32) copied : -E_INVAL;
+        unlock_vmm(vmm);
+    }
+    free_page(page);
     return ret;
 }
 

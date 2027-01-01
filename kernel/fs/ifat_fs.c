@@ -75,10 +75,11 @@ static i32 read_ifat_super(struct ifat_fs* ifat) {
 }
 
 _Static_assert(IFAT_BLOCK_SIZE == PAGE_SIZE, "invalid iFAT block size");
+_Static_assert(MAX_FILE_PATH_LEN < IFAT_BLOCK_SIZE, "symlink target exceeds one block");
 _Static_assert(IFAT_BLOCK_FAT == IFAT_BLOCK_INODE_TABLE + 1, "invalid iFAT table layout");
 
 // remaining 是 FAT 中尚未由 inode 解释的已分配数据块数。
-static i32 check_ifat_inodes(const struct ifat_fs* ifat, u32 remaining) {
+static i32 check_ifat_inodes(struct ifat_fs* ifat, u32 remaining) {
     u32 tails[IFAT_INODE_COUNT] = {0};
     for (u32 ino = 0; ino < IFAT_INODE_COUNT; ino++) {
         const struct ifat_disk_inode* inode = &ifat->inode_table[ino];
@@ -93,6 +94,9 @@ static i32 check_ifat_inodes(const struct ifat_fs* ifat, u32 remaining) {
         if (inode->type == S_IFDIR) {
             u64 len = sizeof(struct ifat_disk_entry);
             if (inode->nlinks < 2 || inode->size < 2 * len || inode->size % len)
+                return -E_INVAL;
+        } else if (inode->type == S_IFLNK) {
+            if (!inode->size || inode->size > MAX_FILE_PATH_LEN)
                 return -E_INVAL;
         } else if (inode->type != S_IFREG) {
             return -E_INVAL;
@@ -117,6 +121,17 @@ static i32 check_ifat_inodes(const struct ifat_fs* ifat, u32 remaining) {
         }
         if (block != IFAT_FAT_EOC)
             return -E_INVAL;
+
+        // 链接按原始字节保存目标，不含末尾零。挂载时不解析目标，允许悬空链接。
+        if (inode->type == S_IFLNK) {
+            i32 ret = io_ifat_blocks_nolock(ifat, ifat->buf, inode->first_block, 1, false);
+            if (ret)
+                return ret;
+            for (u64 i = 0; i < inode->size; i++) {
+                if (!ifat->buf[i])
+                    return -E_INVAL;
+            }
+        }
 
         // 两条合法 FAT 链一旦相交，最后一个数据块必然相同。
         for (u32 i = 0; i < ino; i++) {

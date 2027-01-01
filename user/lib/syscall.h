@@ -30,6 +30,9 @@ i32 sys_fsync(i32 fd);
 i32 sys_getcwd(char* buf, u64 len);
 i32 sys_unlink(const char* path);
 i32 sys_link(const char* old_path, const char* new_path);
+i32 sys_symlink(const char* target, const char* path);
+// 返回实际复制的字节数，缓冲区不足时截短，不追加 '\0'。
+i32 sys_readlink(const char* path, char* buf, u64 len);
 i32 sys_get_dir_entry(i32 fd, struct dirent* dirent);
 i32 sys_dup(i32 from_fd, i32 to_fd);
 // 成功返回 0，fds[0] 为读端，fds[1] 为写端。

@@ -5,6 +5,7 @@
 #include "unistd.h"
 #include "assert.h"
 #include "string.h"
+#include "stat.h"
 
 
 i32 open_vfs_file(char* path, u32 open_flags, struct inode** node_store) {
@@ -18,37 +19,14 @@ i32 open_vfs_file(char* path, u32 open_flags, struct inode** node_store) {
     if ((open_flags & O_TRUNC) && mode == O_RDONLY)
         return -E_INVAL;
 
-    bool create = (open_flags & O_CREATE) != 0;
-    bool excl = (open_flags & O_EXCL) != 0;
-
     struct inode* node;
-    i32 ret = lookup_path(path, &node);
-    if (ret) {
-        if (ret != -E_NOENT || !create)
-            return ret;
-
-        struct inode* dir;
-        char* name;
-        ret = lookup_parent(path, &dir, &name);
-        if (ret)
-            return ret;
-
-        if (!dir->ops->create)
-            ret = -E_UNIMP;
-        else
-            ret = create_inode(dir, name, excl, &node);
-
-        dec_inode_ref_count(dir);
-        if (ret)
-            return ret;
-    } else if (create && excl) {
-        dec_inode_ref_count(node);
-        return -E_EXISTS;
-    }
+    i32 ret = lookup_path(path, open_flags, &node);
+    if (ret)
+        return ret;
 
     ASSERT(node != NULL);
 
-    ret = open_inode(node, open_flags);
+    ret = open_inode(node, open_flags & ~O_NOFOLLOW);
     if (ret) {
         dec_inode_ref_count(node);
         return ret;
@@ -80,7 +58,7 @@ i32 close_vfs_file(struct inode* node) {
 
 i32 link_vfs_file(char* old_path, char* new_path) {
     struct inode* target;
-    i32 ret = lookup_path(old_path, &target);
+    i32 ret = lookup_path(old_path, O_NOFOLLOW, &target);
     if (ret)
         return ret;
 
@@ -99,6 +77,41 @@ i32 link_vfs_file(char* old_path, char* new_path) {
         dec_inode_ref_count(dir);
     }
     dec_inode_ref_count(target);
+    return ret;
+}
+
+i32 symlink_vfs_file(const char* target, char* path) {
+    if (!target || !*target)
+        return -E_INVAL;
+
+    struct inode* dir;
+    char* name;
+    i32 ret = lookup_parent(path, &dir, &name);
+    if (ret)
+        return ret;
+
+    if (!strcmp(name, ".") || !strcmp(name, ".."))
+        ret = -E_INVAL;
+    else if (!dir->ops->symlink)
+        ret = -E_UNIMP;
+    else
+        ret = symlink_inode(dir, name, target);
+
+    dec_inode_ref_count(dir);
+    return ret;
+}
+
+i32 readlink_vfs_file(char* path, struct iobuf* iob) {
+    struct inode* node;
+    i32 ret = lookup_path(path, O_NOFOLLOW, &node);
+    if (ret)
+        return ret;
+
+    u32 type;
+    ret = get_inode_type(node, &type);
+    if (!ret)
+        ret = (type & S_IFMT) == S_IFLNK ? read_inode(node, iob) : -E_INVAL;
+    dec_inode_ref_count(node);
     return ret;
 }
 
