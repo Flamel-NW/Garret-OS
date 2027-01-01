@@ -43,33 +43,61 @@ SSRCS := $(filter-out user/%, $(wildcard */*.S */*/*.S))
 
 OBJS := $(CSRCS:.c=.o) $(SSRCS:.S=.o)
 
-UBINS := $(wildcard user/*.out)
-ifeq ($(UBINS),)
-UBINS := user/hello.out
+UPROGS := $(basename $(notdir $(wildcard user/*.c)))
+USER_CONFIG := .cache/user-programs
+LAST_CONFIG := $(file <$(USER_CONFIG))
+
+# qemu 和 debug 沿用上次构建的启动程序和打包模式。
+TEST ?= $(or $(firstword $(LAST_CONFIG)),hello)
+BOOT := $(TEST)
+USER_MODE ?= $(or $(word 2,$(LAST_CONFIG)),single)
+ifeq ($(USER_MODE),all)
+UBINS := $(addprefix user/,$(addsuffix .out,$(UPROGS)))
+else
+UBINS := user/$(BOOT).out
 endif
+CONFIG := $(BOOT) $(USER_MODE) $(UBINS)
+CHECK_BOOT = $(if $(and $(filter 1,$(words $(BOOT))),$(filter $(UPROGS),$(BOOT))),,\
+                  $(error Invalid user program: $(BOOT)))
 
-TEST ?= $(basename $(notdir $(firstword $(UBINS))))
+.PHONY: clean qemu debug user-programs
 
-.PHONY: clean qemu debug lib touch
-
-build-%: 
+# build-sh 和 build-all 打包全部用户程序，其他 build-* 只打包指定程序。
+build-all: TEST := hello
+build-%: BOOT = $(if $(filter all,$*),$(TEST),$*)
+build-%: USER_MODE = $(if $(filter sh all,$*),all,single)
+build-%:
+	$(CHECK_BOOT)
 	$(V)$(MAKE) clean
-	$(V)$(MAKE) -C user $*.out
-	$(V)sed -i -E "s#target modules add user/[^\" ]+\\.out#target modules add user/$*.out#g" .vscode/launch.json
-	$(V)sed -i -E "s#target modules load --file user/[^\" ]+\\.out --slide 0x0#target modules load --file user/$*.out --slide 0x0#g" .vscode/launch.json
-	$(V)$(MAKE) $(TARGET) TEST=$*
+	$(V)$(MAKE) $(TARGET) TEST=$(BOOT) USER_MODE=$(USER_MODE)
+	$(V)sed -i -E "s#target modules add user/[^\" ]+\\.out#target modules add user/$(BOOT).out#g" .vscode/launch.json
+	$(V)sed -i -E "s#target modules load --file user/[^\" ]+\\.out --slide 0x0#target modules load --file user/$(BOOT).out --slide 0x0#g" .vscode/launch.json
 
 $(TARGET) : $(OBJS) $(IFAT_IMAGE)
 	$(LD) $(LD_FLAGS) $(LD_SCRIPT) -o $@ $(OBJS) \
 		--format=binary $(IFAT_IMAGE) --format=default
 
-kernel/proc/proc.o : CFLAGS += -DTEST='"$(TEST)"'
+kernel/proc/proc.o : $(USER_CONFIG)
+kernel/proc/proc.o : CFLAGS += -DTEST='"$(BOOT)"'
 
-$(IFAT_IMAGE) : tools/mkifat.py $(UBINS) Makefile
+# 启动程序或镜像文件列表变化时，同步更新内核入口和镜像。
+ifneq ($(LAST_CONFIG),$(CONFIG))
+.PHONY: $(USER_CONFIG)
+endif
+$(USER_CONFIG):
+	$(CHECK_BOOT)
+	$(V)mkdir -p $(@D)
+	$(V)echo "$(CONFIG)" > $@
+
+# 先编译与内核共用的 lib/*.o，再由同一个子 make 处理所有用户程序。
+user-programs: $(filter lib/%.o,$(OBJS))
+	$(V)$(MAKE) -s -C user $(notdir $(UBINS))
+
+# 空配方让 make 在子 make 返回后重新检查各 ELF 的时间戳。
+$(UBINS): user-programs ;
+
+$(IFAT_IMAGE) : tools/mkifat.py $(UBINS) $(USER_CONFIG) Makefile
 	$(V)$(PYTHON) $< $@ $(UBINS)
-	
-user/hello.out:
-	$(V)$(MAKE) -C user hello.out
 
 qemu : $(TARGET)
 	$(QEMU) $(QEMU_FLAGS) \
@@ -81,7 +109,7 @@ debug : $(TARGET)
 
 clean :
 	$(V)$(MAKE) -C user clean
-	rm -f $(OBJS) $(TARGET) $(IFAT_IMAGE)
+	rm -f $(OBJS) $(TARGET) $(IFAT_IMAGE) $(USER_CONFIG)
 
 %.o : %.c
 	$(CC) $(CFLAGS) $(INCLUDE) -o $@ -c $<
