@@ -28,6 +28,8 @@ i32 sys_seek(i32 fd, i64 offset, i32 whence);
 i32 sys_fstat(i32 fd, struct stat* stat);
 i32 sys_fsync(i32 fd);
 i32 sys_ftruncate(i32 fd, i64 len);
+// 仅改变可写普通文件的追加标志，保留当前偏移和其他描述符的状态。
+i32 sys_set_append(i32 fd, bool append);
 i32 sys_chdir(const char* path);
 i32 sys_getcwd(char* buf, u64 len);
 i32 sys_mkdir(const char* path);

@@ -96,6 +96,10 @@ i32 sys_ftruncate(i32 fd, i64 len) {
     return syscall(SYS_FTRUNCATE, fd, (u64) len, 0, 0, 0);
 }
 
+i32 sys_set_append(i32 fd, bool append) {
+    return syscall(SYS_SET_APPEND, fd, append, 0, 0, 0);
+}
+
 i32 sys_chdir(const char* path) {
     return syscall(SYS_CHDIR, (u64) path, 0, 0, 0, 0);
 }

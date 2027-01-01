@@ -112,6 +112,11 @@ static i64 sys_ftruncate(u64 arg[]) {
     return truncate_file(fd, len);
 }
 
+static i64 sys_set_append(u64 arg[]) {
+    i32 fd = (i32) arg[0];
+    return set_file_append(fd, arg[1] != 0);
+}
+
 static i64 sys_chdir(u64 arg[]) {
     const char* user_path = (const char*) arg[0];
     return do_path(user_path, change_dir);
@@ -205,6 +210,7 @@ static i64 (*syscalls[]) (u64 arg[]) = {
     [SYS_FSTAT]         = sys_fstat,
     [SYS_FSYNC]         = sys_fsync,
     [SYS_FTRUNCATE]     = sys_ftruncate,
+    [SYS_SET_APPEND]    = sys_set_append,
     [SYS_CHDIR]         = sys_chdir,
     [SYS_GETCWD]        = sys_getcwd,
     [SYS_UNLINK]        = sys_unlink,

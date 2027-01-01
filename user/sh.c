@@ -402,17 +402,6 @@ static i32 wait_pipeline(const i32* pids, i32 count) {
             wait_ret = ret;
     }
 
-    // 外部程序传给 sh 的文件可能没有 O_APPEND。fork 后偏移独立，下一条命令
-    // 继承父进程的偏移，需在子进程写完后将两个普通文件输出分别移到文件尾。
-    for (i32 fd = FD_STDOUT; fd <= FD_STDERR; fd++) {
-        struct stat stat;
-        if (!sys_fstat(fd, &stat) && (stat.st_mode & S_IFMT) == S_IFREG) {
-            i32 ret = sys_seek(fd, 0, SEEK_END);
-            if (ret)
-                return report_file_error("sh: cannot seek output", NULL, ret);
-        }
-    }
-
     if (wait_ret)
         return report_file_error("sh: wait failed", NULL, wait_ret);
     return status;
@@ -537,6 +526,18 @@ static i32 open_script(const char* path, bool* interactive, u64* remaining) {
 }
 
 i32 main(i32 argc, char* argv[]) {
+    // 外部程序传入的输出文件可能未设置 O_APPEND。先启用追加，再让 fork 和
+    // 2>&1 复制该标志，避免各自独立的文件偏移在同一条命令内覆盖彼此的输出。
+    for (i32 fd = FD_STDOUT; fd <= FD_STDERR; fd++) {
+        struct stat stat;
+        i32 ret = sys_fstat(fd, &stat);
+        if (!ret && (stat.st_mode & S_IFMT) == S_IFREG)
+            ret = sys_set_append(fd, true);
+        // 允许启动方关闭标准流或传入只读描述符，命令仍可显式重定向。
+        if (ret && ret != -E_INVAL)
+            return report_file_error("sh: cannot prepare output", NULL, ret);
+    }
+
     if (argc > 2) {
         puterr("usage: sh [command-file]\n");
         return -E_INVAL;

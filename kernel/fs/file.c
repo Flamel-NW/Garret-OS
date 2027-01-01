@@ -505,6 +505,27 @@ i32 truncate_file(i32 fd, i64 len) {
     return ret;
 }
 
+i32 set_file_append(i32 fd, bool append) {
+    // 与整次 write 互斥，防止共享文件表的进程在分段写入中途切换追加模式。
+    struct file* file;
+    i32 ret = acquire_file_write(fd, &file);
+    if (ret)
+        return ret;
+
+    u32 type;
+    ret = check_inode_type(file->node, INODE_PIPE) ? -E_INVAL : get_inode_type(file->node, &type);
+    if (!ret && (type & S_IFMT) != S_IFREG)
+        ret = -E_INVAL;
+    if (!ret) {
+        struct file_manager* fm = g_curr_proc->fm;
+        down(&fm->sem);
+        file->append = append;
+        up(&fm->sem);
+    }
+    release_file_write(file);
+    return ret;
+}
+
 i32 unlink_file_if_same(char* path, i32 fd) {
     struct file_manager* fm = g_curr_proc->fm;
     struct file* file;

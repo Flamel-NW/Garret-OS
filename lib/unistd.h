@@ -29,6 +29,7 @@
 #define SYS_FSTAT           110
 #define SYS_FSYNC           111
 #define SYS_FTRUNCATE       112
+#define SYS_SET_APPEND      113
 #define SYS_CHDIR           120
 #define SYS_GETCWD          121
 #define SYS_UNLINK          122

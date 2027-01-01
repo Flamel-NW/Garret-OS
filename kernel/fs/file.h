@@ -47,6 +47,7 @@ i32 seek_file(i32 fd, i64 offset, i32 whence);
 i32 fstat_file(i32 fd, struct stat* stat);
 i32 fsync_file(i32 fd);
 i32 truncate_file(i32 fd, i64 len);
+i32 set_file_append(i32 fd, bool append);
 i32 unlink_file_if_same(char* path, i32 fd);
 
 i32 get_file_dir_entry(i32 fd, struct dirent* dirent);
