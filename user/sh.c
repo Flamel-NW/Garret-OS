@@ -24,8 +24,8 @@ struct command {
     const char* output;
 };
 
-// prompt 为 NULL 时不显示提示符，也不回显输入。
-static char* readline(i32 fd, const char* prompt) {
+// 读到一行返回 1，正常结束返回 0，读失败保留错误码。
+static i32 readline(i32 fd, const char* prompt, char** line_store) {
     static char buf[SH_BUF_SIZE];
     if (prompt)
         putstr(prompt);
@@ -36,10 +36,10 @@ static char* readline(i32 fd, const char* prompt) {
         u8 c;
         i32 ret = sys_read(fd, &c, sizeof(c));
         if (ret < 0)
-            return NULL;
+            return ret;
         if (!ret) {
             if (!len)
-                return NULL;
+                return 0;
             break;
         }
 
@@ -47,7 +47,7 @@ static char* readline(i32 fd, const char* prompt) {
             if (prompt)
                 putch('\n');
             if (c == ASCII_ETX)
-                return NULL;
+                return 0;
             break;
         }
         if (c == '\b' && len) {
@@ -62,7 +62,8 @@ static char* readline(i32 fd, const char* prompt) {
         }
     }
     buf[len] = '\0';
-    return buf;
+    *line_store = buf;
+    return 1;
 }
 
 // 单词直接保存在原缓冲区中。符号返回自身，行尾返回 0。
@@ -306,8 +307,9 @@ static i32 collect_errors(i32 fds[2]) {
 static i32 wait_pipeline(const i32* pids, i32 count, bool is_output_file) {
     // 所有段都启动后才能等待，否则写端可能在读者启动前就填满管道。
     i32 wait_ret = 0;
+    i32 status = 0;
     for (i32 i = 0; i < count; i++) {
-        i32 ret = sys_wait(pids[i], NULL);
+        i32 ret = sys_wait(pids[i], i == count - 1 ? &status : NULL);
         if (ret)
             wait_ret = ret;
     }
@@ -320,18 +322,20 @@ static i32 wait_pipeline(const i32* pids, i32 count, bool is_output_file) {
     }
     if (wait_ret) {
         putstr("sh: wait failed, error "); put_i64(wait_ret, 10); putch('\n');
+        return wait_ret;
     }
-    return 0;
+    return status;
 }
 
 static i32 run_pipeline(const struct command* cmds, i32 count, bool is_output_file) {
     // 普通文件的偏移量不共享。由父进程先写上游的启动错误，末段再继承更新后的偏移。
     i32 errors[2] = { -1, -1 };
+    i32 ret = 0;
     if (is_output_file && count > 1) {
-        i32 ret = sys_pipe(errors);
+        ret = sys_pipe(errors);
         if (ret) {
             putstr("sh: pipe failed, error "); put_i64(ret, 10); putch('\n');
-            return 0;
+            return ret;
         }
     }
 
@@ -341,19 +345,17 @@ static i32 run_pipeline(const struct command* cmds, i32 count, bool is_output_fi
     while (started < count) {
         // 只有独立的 cd 改变 Shell 本身的工作目录。管道中的 cd 随子进程退出。
         bool is_cd = !strcmp(cmds[started].argv[0], "cd");
-        if (is_cd && count == 1) {
-            run_cd(&cmds[started]);
-            return 0;
-        }
+        if (is_cd && count == 1)
+            return run_cd(&cmds[started]);
         i32 fds[2] = { -1, -1 };
         if (started + 1 < count) {
-            i32 ret = sys_pipe(fds);
+            ret = sys_pipe(fds);
             if (ret) {
                 putstr("sh: pipe failed, error "); put_i64(ret, 10); putch('\n');
                 break;
             }
         } else if (errors[0] >= 0) {
-            i32 ret = collect_errors(errors);
+            ret = collect_errors(errors);
             errors[0] = -1;
             if (ret) {
                 putstr("sh: cannot read pipe errors\n");
@@ -384,6 +386,7 @@ static i32 run_pipeline(const struct command* cmds, i32 count, bool is_output_fi
         read_fd = fds[0];
         if (pid < 0) {
             putstr("sh: fork failed, error "); put_i64(pid, 10); putch('\n');
+            ret = pid;
             break;
         }
         pids[started++] = pid;
@@ -401,7 +404,8 @@ static i32 run_pipeline(const struct command* cmds, i32 count, bool is_output_fi
             sys_kill(pids[i]);
     }
 
-    return wait_pipeline(pids, started, is_output_file);
+    i32 status = wait_pipeline(pids, started, is_output_file);
+    return ret ? ret : status;
 }
 
 // 分号分隔整条管道，双引号内的分号和竖线都属于单词。
@@ -482,11 +486,18 @@ i32 main(i32 argc, char* argv[]) {
     bool is_output_file = !sys_fstat(FD_STDOUT, &stat) && (stat.st_mode & S_IFMT) == S_IFREG;
 
     const char* prompt = interactive ? "$ " : NULL;
+    i32 status = 0;
     char* next = NULL;
     while (true) {
-        char* line = next ? next : readline(fd, prompt);
-        if (!line)
-            break;
+        char* line = next;
+        if (!line) {
+            i32 ret = readline(fd, prompt, &line);
+            if (ret <= 0) {
+                if (ret < 0 || interactive)
+                    status = ret;
+                break;
+            }
+        }
         u64 num_cmds;
         next = split_cmd(line, &num_cmds);
         while (*line && strchr(SH_WHITESPACE, *line))
@@ -499,11 +510,10 @@ i32 main(i32 argc, char* argv[]) {
         struct command cmds[num_cmds];
         const char* args[slots < SH_BUF_SIZE ? slots : SH_BUF_SIZE];
         i32 count = parse_pipeline(line, cmds, args);
-        if (count < 0)
-            continue;
-        i32 ret = run_pipeline(cmds, count, is_output_file);
-        if (ret)
-            return ret;
+        // 失败后仍可执行下一条命令。脚本以最后一条非空命令的状态退出。
+        status = count < 0 ? count : run_pipeline(cmds, count, is_output_file);
     }
-    return 0;
+    if (fd != FD_STDIN)
+        sys_close(fd);
+    return status;
 }
