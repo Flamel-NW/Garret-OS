@@ -688,6 +688,10 @@ static i32 load_bin(i32 fd, i32 argc, char* const kargv[]) {
             elf.e_version != ELF_EV_CURRENT || elf.e_ehsize != sizeof(elf))
         return -E_INVAL_ELF;
 
+    // 启用压缩指令时入口仍须按 2 字节对齐，写入 sepc 会丢失最低位。
+    if (elf.e_entry & 1)
+        return -E_INVAL_ELF;
+
     // 先检查表起点，再用剩余字节数检查整张表，避免加法溢出。
     if (!elf.e_phnum || elf.e_phentsize != sizeof(struct prog_header) ||
             elf.e_phoff < sizeof(elf) || elf.e_phoff > stat.st_size ||
