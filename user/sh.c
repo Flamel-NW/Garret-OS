@@ -25,7 +25,7 @@ struct command {
 };
 
 // prompt 为 NULL 时不显示提示符，也不回显输入。
-static char* readline(const char* prompt) {
+static char* readline(i32 fd, const char* prompt) {
     static char buf[SH_BUF_SIZE];
     if (prompt)
         putstr(prompt);
@@ -34,7 +34,7 @@ static char* readline(const char* prompt) {
     while (true) {
         // 读错误时丢弃当前行，只有正常到达文件末尾才保留未换行的内容。
         u8 c;
-        i32 ret = sys_read(FD_STDIN, &c, sizeof(c));
+        i32 ret = sys_read(fd, &c, sizeof(c));
         if (ret < 0)
             return NULL;
         if (!ret) {
@@ -422,33 +422,69 @@ static char* split_cmd(char* line, u64* num_cmds) {
     return NULL;
 }
 
+// 普通文件的偏移在 fork 后独立。脚本由本进程独占，exec 会关闭非标准描述符。
+static i32 open_script(const char* path, bool* interactive) {
+    struct stat stat;
+    i32 ret = sys_fstat(FD_STDIN, &stat);
+    if (ret)
+        return ret;
+    u32 type = stat.st_mode & S_IFMT;
+    *interactive = !path && type == S_IFCHR;
+    if (!path && (*interactive || type == S_IFIFO))
+        return FD_STDIN;
+
+    i32 fd = path ? sys_open(path, O_RDONLY) : sys_dup(FD_STDIN, FD_AUTO);
+    if (fd < 0) {
+        if (path) {
+            putstr("sh: cannot redirect "); putstr(path);
+            putstr(", error "); put_i64(fd, 10); putch('\n');
+        }
+        return fd;
+    }
+    ret = sys_fstat(fd, &stat);
+    if (ret) {
+        sys_close(fd);
+        return ret;
+    }
+    if ((stat.st_mode & S_IFMT) == S_IFDIR) {
+        putstr("sh: input is a directory\n");
+        sys_close(fd);
+        return -E_IS_DIR;
+    }
+
+    // sh 文件名 保留另外传入的文件或管道。没有数据输入时给子命令 EOF，
+    // 避免嵌套 sh 重读脚本或抢走外层交互 Shell 的下一行。
+    if (!path || type == S_IFCHR) {
+        i32 fds[2];
+        ret = sys_pipe(fds);
+        if (!ret) {
+            sys_close(fds[1]);
+            ret = move_fd(fds[0], FD_STDIN);
+        }
+        if (ret) {
+            sys_close(fd);
+            return ret;
+        }
+    }
+    return fd;
+}
+
 i32 main(i32 argc, char* argv[]) {
     if (argc > 2) {
         putstr("usage: sh [command-file]\n");
         return -E_INVAL;
     }
-    i32 ret;
-    if (argc == 2) {
-        ret = reopen(FD_STDIN, argv[1], O_RDONLY);
-        if (ret)
-            return ret;
-    }
-
+    bool interactive;
+    i32 fd = open_script(argc == 2 ? argv[1] : NULL, &interactive);
+    if (fd < 0)
+        return fd;
     struct stat stat;
-    ret = sys_fstat(FD_STDIN, &stat);
-    if (ret)
-        return ret;
-    if ((stat.st_mode & S_IFMT) == S_IFDIR) {
-        putstr("sh: input is a directory\n");
-        return -E_IS_DIR;
-    }
-    bool interactive = argc == 1 && (stat.st_mode & S_IFMT) == S_IFCHR;
     bool is_output_file = !sys_fstat(FD_STDOUT, &stat) && (stat.st_mode & S_IFMT) == S_IFREG;
 
     const char* prompt = interactive ? "$ " : NULL;
     char* next = NULL;
     while (true) {
-        char* line = next ? next : readline(prompt);
+        char* line = next ? next : readline(fd, prompt);
         if (!line)
             break;
         u64 num_cmds;
@@ -465,7 +501,7 @@ i32 main(i32 argc, char* argv[]) {
         i32 count = parse_pipeline(line, cmds, args);
         if (count < 0)
             continue;
-        ret = run_pipeline(cmds, count, is_output_file);
+        i32 ret = run_pipeline(cmds, count, is_output_file);
         if (ret)
             return ret;
     }
