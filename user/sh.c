@@ -593,6 +593,9 @@ i32 main(i32 argc, char* argv[]) {
         if (!*line)
             continue;
 
+        // 即使解析失败，诊断也可能写入外层 Shell 重定向的标准错误文件。
+        need_sync = interactive;
+
         // 各段共用参数表，每段的 NULL 结束符可由分隔符和行尾计入。
         u64 slots = num_cmds * (MAX_EXEC_ARG_COUNT + 1);
         struct command cmds[num_cmds];
@@ -600,8 +603,6 @@ i32 main(i32 argc, char* argv[]) {
         i32 count = parse_pipeline(line, cmds, args);
         // 失败后仍可执行下一条命令。脚本以最后一条非空命令的状态退出。
         status = count < 0 ? count : run_pipeline(cmds, count);
-        if (interactive && count > 0)
-            need_sync = true;
     }
     if (echo_fd >= 0)
         sys_close(echo_fd);

@@ -118,7 +118,7 @@ SHELL = (
     ("dirtest", r"dirtest pass\."),
 )
 
-# 额外设计：同一块临时 VirtIO 盘跨三次 QEMU 启动，分别检查卸载同步和提示符前同步。
+# 额外设计：同一块临时 VirtIO 盘跨多次 QEMU 启动，检查提示符前同步。
 # 每轮给出阶段名、是否在提示符处直接停止 QEMU、命令及其完整预期输出。
 PERSIST = (
     ("创建文件并正常卸载", False, (
@@ -136,13 +136,20 @@ PERSIST = (
         # 合并到一行，避免下一条命令的同步掩盖本次漏写。
         ("echo second >>hard; mv saved/data saved/moved; rm hard", ""),
     )),
-    ("再次重启核对追加、改名和删除", False, (
+    ("核对追加、改名和删除，在内层 Shell 解析失败后停止 QEMU", True, (
         ("cat saved/moved", "first\nsecond"),
         ("ls -l saved/moved", r"r +1 +1 +13 saved/moved"),
         ("cat saved/data", "cat: cannot open saved/data, error -16"),
         ("cat hard", "cat: cannot open hard, error -16"),
         ("readlink saved/soft", "data"),
         ("cat saved/soft", "cat: cannot open saved/soft, error -16"),
+        # 外层 Shell 还在等待子进程，此时只有内层能同步写入 err 的诊断。
+        ("echo keep >err", ""),
+        ("sh 2>>err", ""),
+        ("echo hi 2>&3", ""),
+    )),
+    ("重启读回解析失败时重定向的诊断", False, (
+        ("cat err", "keep\nsh: invalid output descriptor"),
     )),
 )
 
