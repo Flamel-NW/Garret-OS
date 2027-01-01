@@ -71,11 +71,13 @@ static struct pcb* stride_pick_next(struct run_queue* run_queue) {
 // stride_proc_tick works with the tick event of current process. You should check whether the time
 // slices for current process is exhausted and update the pcb. proc->time_slice denotes the time 
 // slices left for current process. proc->need_reschedule is the flag variable for process switching
-static void stride_proc_tick(struct run_queue* run_queue, struct pcb* proc) {
-    if (proc->time_slice > 0)
-        proc->time_slice--;
-    if (!proc->time_slice)
+static void stride_proc_tick(struct run_queue* run_queue, struct pcb* proc, u64 ticks) {
+    if (ticks >= (u64) proc->time_slice) {
+        proc->time_slice = 0;
         proc->need_reschedule = true;
+    } else {
+        proc->time_slice -= (i32) ticks;
+    }
 }
 
 struct scheduler g_stride_scheduler = {

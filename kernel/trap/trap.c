@@ -93,13 +93,14 @@ static void interrupt_handler(struct trapframe* tf) {
         case SCAUSE_SSI:
             putstr("Supervisor software interrupt\n");
             break;
-        case SCAUSE_STI:
-            // putstr("Supervisor timer interrupt\n");
-            set_next_timer();
-            g_ticks++;
-            run_timers();
+        case SCAUSE_STI: {
+            u64 ticks = set_next_timer();
+            g_ticks += ticks;
+            if (ticks)
+                run_timers(ticks);
             poll_console_input();
             break;
+        }
         case SCAUSE_SEI:
             putstr("Supervisor external interrupt\n");
             break;

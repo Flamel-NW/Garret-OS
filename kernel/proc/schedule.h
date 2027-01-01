@@ -16,8 +16,8 @@ struct timer {
 
 void add_timer(struct timer* timer);    // add timer to g_timer_list
 void del_timer(struct timer* timer);    // del timer from g_timer_list
-// call scheduler to update tick related info, and check the timer is expired? if expired, then wakeup proc
-void run_timers();
+// 按经过的滴答数推进定时器和当前进程的时间片。
+void run_timers(u64 ticks);
 
 struct run_queue {
     u32 num_proc;
@@ -46,11 +46,11 @@ struct scheduler {
     struct pcb* (*pick_next) (struct run_queue* run_queue);
 
     // dealer of the time-tick
-    void (*proc_tick) (struct run_queue* run_queue, struct pcb* proc);
+    void (*proc_tick) (struct run_queue* run_queue, struct pcb* proc, u64 ticks);
 };
 
 void init_scheduler();
-void scheduler_proc_tick(struct pcb* proc);
+void scheduler_proc_tick(struct pcb* proc, u64 ticks);
 
 void wakeup_proc(struct pcb *proc);
 

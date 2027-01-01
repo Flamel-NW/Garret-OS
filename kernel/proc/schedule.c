@@ -23,9 +23,9 @@ static inline struct pcb* scheduler_pick_next() {
     return g_scheduler->pick_next(g_run_queue);
 }
 
-void scheduler_proc_tick(struct pcb* proc) {
+void scheduler_proc_tick(struct pcb* proc, u64 ticks) {
     if (proc != g_idle_proc)
-        g_scheduler->proc_tick(g_run_queue, proc);
+        g_scheduler->proc_tick(g_run_queue, proc, ticks);
     else
         proc->need_reschedule = true;
 }
@@ -121,30 +121,28 @@ void del_timer(struct timer* timer) {
     local_intr_restore(intr_flag);
 }
 
-// call scheduler to update tick related info, and check the timer is expired? if expired, then wakeup proc
-void run_timers() {
+void run_timers(u64 ticks) {
     bool intr_flag = local_intr_save();
     {
-        struct list* list = g_timer_list.next;
-        if (list != &g_timer_list) {
-            struct timer* timer = LIST2TIMER(timer_link, list);
-            ASSERT(timer->expires != 0);
-            timer->expires--;
-            while (!timer->expires) {
-                list = list->next;
-                struct pcb* proc = timer->proc;
-                // kill 可能已唤醒该进程，但 do_sleep() 尚未恢复执行并摘除定时器。
-                if (proc->wait_state == WAIT_TIMER)
-                    wakeup_proc(proc);
-                else
-                    ASSERT(proc->state == PROC_RUNNABLE && (proc->flags & PROC_FLAG_EXIT));
-                del_timer(timer);
-                if (list == &g_timer_list)
-                    break;
-                timer = LIST2TIMER(timer_link, list);
+        u64 remaining = ticks;
+        while (!list_empty(&g_timer_list)) {
+            struct timer* timer = LIST2TIMER(timer_link, g_timer_list.next);
+            if (timer->expires > remaining) {
+                timer->expires -= remaining;
+                break;
             }
+            // 链表保存相对期限。剩余滴答为零时仍须唤醒同一时刻到期的进程。
+            remaining -= timer->expires;
+            timer->expires = 0;
+            struct pcb* proc = timer->proc;
+            // kill 可能已唤醒该进程，但 do_sleep() 尚未恢复执行并摘除定时器。
+            if (proc->wait_state == WAIT_TIMER)
+                wakeup_proc(proc);
+            else
+                ASSERT(proc->state == PROC_RUNNABLE && (proc->flags & PROC_FLAG_EXIT));
+            del_timer(timer);
         }
-        scheduler_proc_tick(g_curr_proc);
+        scheduler_proc_tick(g_curr_proc, ticks);
     }
     local_intr_restore(intr_flag);
 }
