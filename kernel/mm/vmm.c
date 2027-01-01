@@ -254,6 +254,8 @@ i32 handle_page_fault(struct vm_manager* vmm, u64 scause, u64 addr) {
             return -E_NO_MEM;
         }
         memset((void*) page2va(page), 0, PAGE_SIZE);
+        if (pte_flags & PTE_X)
+            flush_icache();
         return 0;
     }
 
@@ -276,6 +278,8 @@ i32 handle_page_fault(struct vm_manager* vmm, u64 scause, u64 addr) {
     }
     page->pra_addr = addr;
     swap_set_swappable(vmm, page);
+    if (pte_flags & PTE_X)
+        flush_icache();
     return 0;
 }
 

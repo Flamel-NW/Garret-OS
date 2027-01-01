@@ -221,6 +221,7 @@ static i32 copy_vmm(struct pcb* proc, u32 clone_flag) {
         return ret;
     }
 
+    flush_icache();
     vmm->use_count++;
     proc->vmm = vmm;
     proc->p_gpt = vmm->p_gpt;
@@ -862,6 +863,7 @@ static i32 load_bin(i32 fd, i32 argc, char* const kargv[]) {
     }
 
     replace_curr_vmm(vmm);
+    flush_icache();
 
     // setup trapframe for user environment
     struct trapframe* tf = g_curr_proc->tf;

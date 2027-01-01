@@ -5,7 +5,7 @@ CFLAGS += -fno-builtin -nostdinc # 不使用C语言内建函数 不搜索默认�
 CFLAGS += -fno-stack-protector #禁用堆栈保护
 CFLAGS += -ffunction-sections -fdata-sections # 将每个函数或符号创建为一个sections, 其中每个sections名与function或data名保持一致
 CFLAGS += -mcmodel=medany # https://blog.csdn.net/zoomdy/article/details/100699108
-CFLAGS += -march=rv64imac_zicsr -mabi=lp64 # 指定RISC-V架构和ABI
+CFLAGS += -mabi=lp64
 CFLAGS += -fno-pic -fno-pie # 禁用位置无关代码 禁用位置无关可执行文件
 CFLAGS += -MMD -MP
 CFLAGS += $(DEFS)
@@ -79,6 +79,9 @@ $(TARGET) : $(OBJS) $(IFAT_IMAGE) kernel.ld
 		--format=binary $(IFAT_IMAGE) --format=default
 
 $(OBJS): Makefile
+# 内核用 fence.i 同步新写入的指令，共享库保持用户程序的指令集要求。
+$(filter kernel/%,$(OBJS)): CFLAGS += -march=rv64imac_zicsr_zifencei
+$(filter-out kernel/%,$(OBJS)): CFLAGS += -march=rv64imac_zicsr
 kernel/proc/proc.o : $(USER_CONFIG)
 kernel/proc/proc.o : CFLAGS += -DTEST='"$(BOOT)"'
 

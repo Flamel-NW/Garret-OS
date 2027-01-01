@@ -14,6 +14,11 @@ static inline void flush_tlb() {
     __asm__ volatile ("sfence.vma" ::: "memory");
 }
 
+// 单核下同步本 hart 的指令取指与此前对可执行页的写入。
+static inline void flush_icache() {
+    __asm__ volatile ("fence.i" ::: "memory");
+}
+
 struct vm_area;
 
 struct vm_manager;
