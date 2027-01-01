@@ -273,7 +273,9 @@ static void copy_proc(struct pcb* proc, u64 stack, struct trapframe* tf) {
     *(proc->tf) = *tf;
     
     proc->tf->gpr.a0 = 0;
-    proc->tf->gpr.sp = stack ? stack : ((u64) proc->tf - 4);
+    // 内核线程从陷阱帧下方向低地址压栈，进入 C 函数时保持 16 字节对齐。
+    _Static_assert(sizeof(struct trapframe) % 16 == 0, "unaligned trapframe");
+    proc->tf->gpr.sp = stack ? stack : (u64) proc->tf;
 
     proc->context.ra = (u64) curr_fork_ret;
     proc->context.sp = (u64) proc->tf;
