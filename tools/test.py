@@ -32,8 +32,10 @@ SHUTDOWN = (
     "init check memory pass.", "Bye Bye!",
 )
 
-# README 的 Shell 示例。匹配去掉命令回显和提示符后的完整输出，空串表示静默成功。
+# README 的 Shell 示例。匹配去掉命令回显和提示符后的完整输出，空串表示终端无输出。
 HELLO = r"Hello world!\.\nI am process \d+\.\nhello pass\."
+CAT_MISSING = "cat: cannot open missing, error -16"
+REDIRECT_MISSING = "sh: cannot redirect missing, error -16"
 SHELL = (
     ("mkdir work work/src", ""),
     ("cd work/src", ""),
@@ -60,6 +62,59 @@ SHELL = (
     ('sh < "my commands"', HELLO),
     ("ls hello | sh", HELLO),
     ('ln -s "ls hello" step; readlink step | sh | sh', HELLO),
+
+    # 分别核对终端和文件，避免把泄漏到终端的诊断误当成文件内容。
+    ("echo ok >data", ""),
+    ("cat missing data >out 2>err", ""),
+    ("cat out", "ok"),
+    ("cat err", CAT_MISSING),
+    ("cat absent 2>>err", ""),
+    ("cat err", f"{CAT_MISSING}\ncat: cannot open absent, error -16"),
+    ("echo notice 2>err 1>&2", ""),
+    ("cat err", "notice"),
+    ("cat -x 2>err", ""),
+    ("cat err", r"usage: cat \[--\] \[file \.\.\.\]"),
+
+    # 先接入管道，再按顺序重定向。2>&1 复制当时的标准输出。
+    ("cat missing data >log 2>&1", ""),
+    ("cat log", f"{CAT_MISSING}\nok"),
+    ("cat missing data 2>&1 >log", CAT_MISSING),
+    ("cat log", "ok"),
+    ("cat missing data | wc -l", f"{CAT_MISSING}\n1"),
+    ("cat missing data 2>&1 | wc -l", "2"),
+    ("cat missing data 2>&1 >pipe-out | wc -l", "1"),
+    ("cat pipe-out", "ok"),
+
+    # 解析失败时不能截断已有文件。带引号的数字仍可用作文件名。
+    ("echo keep >2; echo 2 >log", ""),
+    ("echo hi 2> 2>log", "sh: missing redirection path"),
+    ("echo hi 2>log 2>>log", "sh: duplicate redirection"),
+    ("echo hi >log 2>&3", "sh: invalid output descriptor"),
+    ("cat 2 log", "keep\n2"),
+    ('cat missing 2>"2"', ""),
+    ("cat 2", CAT_MISSING),
+
+    # 输入打开失败要保留 out，只有 <missing 之前的 2>err 能接收诊断。
+    ("echo saved >out; echo old >err", ""),
+    ("cat >out <missing 2>err", REDIRECT_MISSING),
+    ("cat out err", "saved\nold"),
+    ("cat >out 2>err <missing", ""),
+    ("cat out", "saved"),
+    ("cat err", REDIRECT_MISSING),
+    ("cat 2>err >out <absent", ""),
+    ("cat out err", "saved\nsh: cannot redirect absent, error -16"),
+    ("echo hi 2>missing/err", "sh: cannot redirect missing/err, error -16"),
+
+    # 内建 cd 失败后恢复两路输出，外部命令加载失败时仍使用当前的 stderr。
+    ("cd missing >out 2>err", ""),
+    ("echo next; cat missing", f"next\n{CAT_MISSING}"),
+    ("wc -c out", "0 out"),
+    ("cat err", "sh: cannot cd missing, error -16"),
+    ("absent 2>err", ""),
+    ("cat err", "sh: cannot execute absent, error -16"),
+    ('echo "cat missing data" | sh 2>err', "ok"),
+    ("cat err", CAT_MISSING),
+
     ("dirtest", r"dirtest pass\."),
 )
 
@@ -97,13 +152,17 @@ def read_until(proc, log, marker, timeout, stage):
 
 
 def run_shell(proc, log, timeout):
-    for command, pattern in SHELL:
+    for i, (command, pattern) in enumerate(SHELL, 1):
         proc.stdin.write((command + "\n").encode())
         proc.stdin.flush()
         reply = read_until(proc, log, b"\n$ ", timeout, command)
         echo, _, output = reply.removesuffix("$ ").partition("\n")
-        if echo != command or not re.fullmatch(pattern, output.removesuffix("\n")):
-            raise RuntimeError(f"命令 {command!r} 输出不符，实际收到 {reply[:300]!r}")
+        # 预期静默时，多出一个空行也应判为失败。
+        if pattern:
+            output = output.removesuffix("\n")
+        if echo != command or not re.fullmatch(pattern, output):
+            raise RuntimeError(f"第 {i} 条命令 {command!r} 输出不符，预期匹配 {pattern!r}，"
+                               f"实际收到 {reply[:300]!r}")
     proc.stdin.write(b"\x03")  # Ctrl+C 让 Shell 正常退出，继续等待 init 回收资源。
     proc.stdin.flush()
 
