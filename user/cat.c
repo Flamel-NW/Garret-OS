@@ -1,13 +1,18 @@
+#include "errno.h"
 #include "file.h"
 #include "stdio.h"
-#include "string.h"
 #include "unistd.h"
 
 i32 main(i32 argc, char* argv[]) {
-    i32 first = argc > 1 && !strcmp(argv[1], "--") ? 2 : 1;
+    i32 first = get_options(argc, argv, "", NULL);
+    if (first < 0) {
+        putstr("usage: cat [--] [file ...]\n");
+        return -E_INVAL;
+    }
     i32 result = 0;
-    for (i32 i = first; i < argc || i == first; i++) {
-        const char* path = i < argc ? argv[i] : "-";
+    i32 count = first < argc ? argc - first : 1;
+    for (i32 i = 0; i < count; i++) {
+        const char* path = first < argc ? argv[first + i] : "-";
         struct input_file file;
         i32 ret = open_input(&file, path);
         if (ret) {

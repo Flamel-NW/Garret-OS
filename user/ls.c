@@ -1,5 +1,6 @@
 #include "dirent.h"
 #include "errno.h"
+#include "file.h"
 #include "stat.h"
 #include "stdio.h"
 #include "stdlib.h"
@@ -157,24 +158,14 @@ static i32 list_path(const char* path, const struct ls_options* options) {
 }
 
 i32 main(i32 argc, char* argv[]) {
-    struct ls_options options = { 0 };
-    i32 first = 1;
-    while (first < argc && argv[first][0] == '-' && argv[first][1]) {
-        const char* arg = argv[first++];
-        if (!strcmp(arg, "--"))
-            break;
-        for (const char* p = arg + 1; *p; p++) {
-            if (*p == 'a')
-                options.all = true;
-            else if (*p == 'l')
-                options.long_format = true;
-            else {
-                putstr("usage: ls [-al] [--] [path ...]\n");
-                return -E_INVAL;
-            }
-        }
+    bool flags[2] = { 0 };
+    i32 first = get_options(argc, argv, "al", flags);
+    if (first < 0) {
+        putstr("usage: ls [-al] [--] [path ...]\n");
+        return -E_INVAL;
     }
 
+    struct ls_options options = { .all = flags[0], .long_format = flags[1] };
     if (first >= argc)
         return list_path(".", &options);
 
