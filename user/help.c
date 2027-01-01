@@ -45,6 +45,8 @@ i32 main(i32 argc, char* argv[]) {
     }
     const char notes[] =
         "\nUse double quotes for spaces.  < input   > replace   >> append   | pipe   ; next\n"
+        "2> file redirects stderr, 2>> file appends.  2>&1 sends errors to stdout.\n"
+        "Use > file 2>&1 for both streams, or 1>&2 to send stdout to stderr.\n"
         "cat, grep and wc read stdin with no files or with -. Ctrl+D ends terminal input.\n"
         "Press Ctrl+C at the prompt to quit the shell.\n";
     return write_output("help", notes, sizeof(notes) - 1);

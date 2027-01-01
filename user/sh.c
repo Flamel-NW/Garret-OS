@@ -11,6 +11,7 @@
 #define SH_SYMBOLS      "<|>&;"
 #define TOKEN_WORD      'w'
 #define TOKEN_APPEND    '+'
+#define TOKEN_DUP       '='
 #define ASCII_ETX       0x03    // Ctrl+C
 
 
@@ -19,19 +20,24 @@ struct cmd_line {
     char pending_symbol;
 };
 
+struct redirect {
+    i32 fd;
+    i32 op;
+    const char* target;
+};
+
 struct command {
     i32 argc;
-    u32 output_flags;
+    i32 num_redirects;
     const char** argv;
-    const char* input;
-    const char* output;
+    struct redirect redirects[FD_STDERR + 1];
 };
 
 // 读到一行返回 1，正常结束返回 0，读失败保留错误码。
 static i32 readline(i32 fd, u64* remaining, const char* prompt, char** line_store) {
     static char buf[SH_BUF_SIZE];
     if (prompt)
-        putstr(prompt);
+        puterr(prompt);
 
     u64 len = 0;
     while (true) {
@@ -51,7 +57,7 @@ static i32 readline(i32 fd, u64* remaining, const char* prompt, char** line_stor
 
         if (c == '\n' || c == '\r' || c == ASCII_ETX) {
             if (prompt)
-                putch('\n');
+                puterr("\n");
             if (c == ASCII_ETX)
                 return 0;
             break;
@@ -59,12 +65,12 @@ static i32 readline(i32 fd, u64* remaining, const char* prompt, char** line_stor
         if (c == '\b' && len) {
             len--;
             if (prompt)
-                putstr("\b \b");
+                puterr("\b \b");
         }
         else if ((c >= ' ' || c == '\t') && len < sizeof(buf) - 1) {
             buf[len++] = (char) c;
             if (prompt)
-                putch((char) c);
+                write_all(FD_STDERR, &c, 1);
         }
     }
     buf[len] = '\0';
@@ -72,17 +78,17 @@ static i32 readline(i32 fd, u64* remaining, const char* prompt, char** line_stor
     return 1;
 }
 
-// 无论符号是否紧邻上一个单词，都只把连续两个 '>' 识别为追加。
+// 无论符号是否紧邻上一个单词，>> 和 >& 都必须连续。
 static i32 get_symbol(struct cmd_line* cmd, char symbol) {
-    if (symbol == '>' && *cmd->next == '>') {
-        cmd->next++;
-        return TOKEN_APPEND;
-    }
+    if (symbol == '>' && (*cmd->next == '>' || *cmd->next == '&'))
+        return *cmd->next++ == '>' ? TOKEN_APPEND : TOKEN_DUP;
     return symbol;
 }
 
 // 单词直接保存在原缓冲区中。单字符符号返回自身，行尾返回 0。
-static i32 gettoken(struct cmd_line* cmd, char** word_store) {
+static i32 gettoken(struct cmd_line* cmd, char** word_store, i32* output_fd) {
+    if (output_fd)
+        *output_fd = FD_STDOUT;
     *word_store = NULL;
     if (cmd->pending_symbol) {
         char symbol = cmd->pending_symbol;
@@ -94,6 +100,9 @@ static i32 gettoken(struct cmd_line* cmd, char** word_store) {
         cmd->next++;
     if (!*cmd->next)
         return 0;
+    // 只在词首识别紧挨 > 的裸编号。x2>file、"2">file 和 2 >file 都保留参数。
+    if (output_fd && (*cmd->next == '1' || *cmd->next == '2') && cmd->next[1] == '>')
+        *output_fd = *cmd->next++ - '0';
     if (strchr(SH_SYMBOLS, *cmd->next))
         return get_symbol(cmd, *cmd->next++);
 
@@ -122,86 +131,92 @@ static i32 gettoken(struct cmd_line* cmd, char** word_store) {
     return TOKEN_WORD;
 }
 
-// sys_dup 要求目标槽位空闲。无论复制是否成功，都释放临时描述符。
-static i32 move_fd(i32 from_fd, i32 to_fd) {
+// sys_dup 要求目标槽位空闲。复制标准描述符时仍保留源描述符。
+static i32 copy_fd(i32 from_fd, i32 to_fd) {
     if (from_fd == to_fd)
         return 0;
 
     i32 ret = sys_close(to_fd);
     if (!ret || ret == -E_INVAL)
         ret = sys_dup(from_fd, to_fd);
-    i32 close_ret = sys_close(from_fd);
-    return ret < 0 ? ret : close_ret;
+    return ret < 0 ? ret : 0;
 }
 
-static i32 reopen(i32 fd, const char* path, u32 open_flags) {
-    // 先打开文件，打开失败时仍能通过原来的标准输出报错。
-    i32 new_fd = sys_open(path, open_flags);
-    i32 ret = new_fd < 0 ? new_fd : move_fd(new_fd, fd);
-    if (ret) {
-        putstr("sh: cannot redirect "); putstr(path);
-        putstr(", error "); put_i64(ret, 10); putch('\n');
+static i32 move_fd(i32 from_fd, i32 to_fd) {
+    if (from_fd == to_fd)
+        return 0;
+    i32 ret = copy_fd(from_fd, to_fd);
+    i32 close_ret = sys_close(from_fd);
+    return ret ? ret : close_ret;
+}
+
+static i32 add_redirect(struct command* command, i32 fd, i32 op, const char* target) {
+    if (op == TOKEN_DUP && strcmp(target, "1") && strcmp(target, "2")) {
+        puterr("sh: invalid output descriptor\n");
+        return -E_INVAL;
     }
-    return ret;
+
+    struct redirect* redirects = command->redirects;
+    i32 count = command->num_redirects;
+    for (i32 i = 0; i < count; i++) {
+        if (redirects[i].fd == fd) {
+            puterr("sh: duplicate redirection\n");
+            return -E_INVAL;
+        }
+    }
+    redirects[count] = (struct redirect) { .fd = fd, .op = op, .target = target };
+    command->num_redirects++;
+    return 0;
 }
 
 // 每次解析一段，返回分隔符 '|'、行尾 0 或负错误码。
 static i32 parse_cmd(struct cmd_line* cmd, struct command* command, const char** argv) {
-    const char* input = NULL;
-    const char* output = NULL;
-    u32 output_flags = O_WRONLY | O_CREATE | O_APPEND;
+    command->num_redirects = 0;
     i32 argc = 0;
     char* word;
-    i32 token;
-
-    while ((token = gettoken(cmd, &word)) > 0 && token != '|') {
+    i32 token, fd;
+    while ((token = gettoken(cmd, &word, &fd)) > 0 && token != '|') {
         if (token == TOKEN_WORD) {
             if (argc == MAX_EXEC_ARG_COUNT) {
-                putstr("sh: too many arguments\n");
+                puterr("sh: too many arguments\n");
                 return -E_TOO_BIG;
             }
             argv[argc++] = word;
-        } else if (token == '<' || token == '>' || token == TOKEN_APPEND) {
-            const char** path = token == '<' ? &input : &output;
-            // fork 后偏移独立，两种输出都要在写锁内追加。只有 > 在打开时截断一次。
-            if (token == '>')
-                output_flags |= O_TRUNC;
-            token = gettoken(cmd, &word);
+        } else if (token == '<' || token == '>' || token == TOKEN_APPEND || token == TOKEN_DUP) {
+            i32 op = token;
+            if (op == '<')
+                fd = FD_STDIN;
+            // 文件名位置也要识别下一个重定向。只有 >& 后的编号可紧接 >，如 2>&1>out。
+            i32 target_fd;
+            token = gettoken(cmd, &word, op == TOKEN_DUP ? NULL : &target_fd);
             if (token < 0)
                 break;
             if (token != TOKEN_WORD || !*word) {
-                putstr("sh: missing redirection path\n");
+                puterr("sh: missing redirection path\n");
                 return -E_INVAL;
             }
-            if (*path) {
-                putstr("sh: duplicate redirection\n");
-                return -E_INVAL;
-            }
-            *path = word;
+            i32 ret = add_redirect(command, fd, op, word);
+            if (ret)
+                return ret;
         } else {
-            putstr("sh: unsupported operator ");
-            putch((char) token);
-            putch('\n');
+            char op[] = { (char) token, '\n', '\0' };
+            const char* parts[] = { "sh: unsupported operator ", op, NULL };
+            write_error(parts, 0);
             return -E_UNIMP;
         }
     }
     if (token < 0) {
-        putstr("sh: unmatched double quote\n");
+        puterr("sh: unmatched double quote\n");
         return token;
     }
     if (!argc || !*argv[0]) {
-        putstr("sh: empty command name\n");
+        puterr("sh: empty command name\n");
         return -E_INVAL;
     }
 
     argv[argc] = NULL;
-    *command = (struct command) {
-        .argc = argc,
-        .output_flags = output_flags,
-        .argv = argv,
-        .input = input,
-        .output = output,
-    };
+    command->argc = argc;
+    command->argv = argv;
     return token;
 }
 
@@ -220,103 +235,116 @@ static i32 parse_pipeline(char* line, struct command* cmds, const char** argv) {
     return count;
 }
 
-static i32 run_cd(const struct command* command) {
-    if (command->argc > 2) {
-        puterr("usage: cd [path]\n");
-        return -E_INVAL;
+static i32 redirect_fd(const struct redirect* redirect, i32* saved) {
+    i32 fd = redirect->fd;
+    if (saved) {
+        saved[fd] = sys_dup(fd, FD_AUTO);
+        if (saved[fd] < 0)
+            return saved[fd];
     }
 
-    // cd 不读写数据，只需按原工作目录打开重定向文件，保留 Shell 的标准描述符。
-    const char* paths[] = { command->input, command->output };
-    for (i32 i = 0; i < 2; i++) {
-        if (!paths[i])
+    if (redirect->op == TOKEN_DUP)
+        return copy_fd(redirect->target[0] - '0', fd);
+
+    // fork 和 dup 后偏移独立，两个输出都使用追加写。只有 > 在打开时截断。
+    u32 flags = fd == FD_STDIN ? O_RDONLY : O_WRONLY | O_CREATE | O_APPEND;
+    if (redirect->op == '>')
+        flags |= O_TRUNC;
+    i32 new_fd = sys_open(redirect->target, flags);
+    return new_fd < 0 ? new_fd : move_fd(new_fd, fd);
+}
+
+// 输出按出现顺序处理，2>&1 复制此时的标准输出，之后改写 1 不影响 2。
+static i32 apply_redirects(const struct command* command, i32* saved) {
+    const struct redirect* early_input = NULL;
+    i32 input_error = 0;
+    for (i32 i = 0; i < command->num_redirects; i++) {
+        const struct redirect* redirect = &command->redirects[i];
+        // >out <missing 不能截断 out。提前打开输入，但在原来的位置报告错误，
+        // 让 >out 2>err <missing 仍能将诊断写入 err。
+        if (redirect->fd == FD_STDOUT && redirect->op != TOKEN_DUP) {
+            for (i32 j = i + 1; j < command->num_redirects; j++) {
+                if (command->redirects[j].fd == FD_STDIN) {
+                    early_input = &command->redirects[j];
+                    input_error = redirect_fd(early_input, saved);
+                    break;
+                }
+            }
+        }
+        // 输入失败时跳过输出文件和依赖它的 2>&1。
+        if (input_error && (redirect->fd == FD_STDOUT || redirect->op == TOKEN_DUP))
             continue;
-        i32 fd = sys_open(paths[i], i ? command->output_flags : O_RDONLY);
-        i32 ret = fd < 0 ? fd : sys_close(fd);
+        i32 ret = redirect == early_input ? input_error : redirect_fd(redirect, saved);
         if (ret)
-            return report_file_error("sh: cannot redirect ", paths[i], ret);
+            return report_file_error("sh: cannot redirect ", redirect->target, ret);
+    }
+    return 0;
+}
+
+static i32 run_cd(const struct command* command) {
+    // 独立的 cd 在父 Shell 内执行。重定向或切换目录中途失败也要恢复原描述符。
+    i32 saved[] = { -1, -1, -1 };
+    i32 ret = apply_redirects(command, saved);
+    if (!ret) {
+        if (command->argc > 2) {
+            puterr("usage: cd [path]\n");
+            ret = -E_INVAL;
+        } else {
+            const char* path = command->argc == 2 ? command->argv[1] : "/";
+            ret = sys_chdir(path);
+            if (ret)
+                report_file_error("sh: cannot cd ", path, ret);
+        }
     }
 
-    const char* path = command->argc == 2 ? command->argv[1] : "/";
-    i32 ret = sys_chdir(path);
-    return ret ? report_file_error("sh: cannot cd ", path, ret) : 0;
+    for (i32 fd = FD_STDIN; fd <= FD_STDERR; fd++) {
+        if (saved[fd] >= 0) {
+            i32 error = move_fd(saved[fd], fd);
+            if (error && !ret)
+                ret = error;
+        }
+    }
+    return ret;
 }
 
 static i32 runcmd(const struct command* command, i32 read_fd, i32 write_fd) {
-    // 显式重定向优先，尽早释放被覆盖的管道端，让对端能收到 EOF 或断管错误。
-    if (command->input && read_fd >= 0)
-        sys_close(read_fd);
-    if (command->output && write_fd >= 0)
-        sys_close(write_fd);
-
-    // 先打开输入，避免输入失败时截断输出文件。
-    if (command->input) {
-        i32 ret = reopen(FD_STDIN, command->input, O_RDONLY);
-        if (ret)
-            return ret;
-    } else if (read_fd >= 0) {
+    // 先接入管道，再应用显式重定向，使 2>&1 也能将错误送入下游。
+    if (read_fd >= 0) {
         i32 ret = move_fd(read_fd, FD_STDIN);
-        if (ret) {
-            putstr("sh: cannot connect pipe input\n");
-            return ret;
-        }
+        if (ret)
+            return report_file_error("sh: cannot connect pipe input", NULL, ret);
+    }
+    if (write_fd >= 0) {
+        i32 ret = move_fd(write_fd, FD_STDOUT);
+        if (ret)
+            return report_file_error("sh: cannot connect pipe output", NULL, ret);
     }
 
-    // exec 成功时内核会关闭备份。失败时恢复标准输出，避免错误信息写入文件或管道。
-    i32 saved_stdout = -1;
-    if (command->output || write_fd >= 0) {
-        saved_stdout = sys_dup(FD_STDOUT, FD_AUTO);
-        if (saved_stdout < 0) {
-            putstr("sh: cannot save stdout\n");
-            return saved_stdout;
-        }
-        i32 ret = command->output
-            ? reopen(FD_STDOUT, command->output, command->output_flags)
-            : move_fd(write_fd, FD_STDOUT);
-        if (ret) {
-            move_fd(saved_stdout, FD_STDOUT);
-            if (!command->output)
-                putstr("sh: cannot connect pipe output\n");
-            return ret;
-        }
-    }
+    if (!strcmp(command->argv[0], "cd"))
+        return run_cd(command);
+    i32 ret = apply_redirects(command, NULL);
+    if (ret)
+        return ret;
 
     // 参数字符串仍在输入缓冲区中，sys_exec 会在替换地址空间前复制它们。
     const char* path = command->argv[0];
     u64 len = strlen(path);
-    i32 ret = sys_exec(path, len, command->argc, command->argv);
+    ret = sys_exec(path, len, command->argc, command->argv);
     // 镜像中的程序都在启动根。仅当裸命令名在当前目录未找到时再试根目录。
     if (ret == -E_NOENT && len <= MAX_FILE_NAME_LEN && !strchr(path, '/') && !strchr(path, ':')) {
         char root_path[MAX_FILE_NAME_LEN + 2] = "/";
         strcpy(root_path + 1, path);
         ret = sys_exec(root_path, len + 1, command->argc, command->argv);
     }
-    if (saved_stdout >= 0)
-        move_fd(saved_stdout, FD_STDOUT);
     if (ret == -E_INVAL_ELF) {
-        putstr("sh: invalid executable "); putstr(path); putch('\n');
-    } else if (ret) {
-        putstr("sh: cannot execute "); putstr(path);
-        putstr(", error "); put_i64(ret, 10); putch('\n');
-    }
+        const char* parts[] = { "sh: invalid executable ", path, "\n", NULL };
+        write_error(parts, 0);
+    } else if (ret)
+        report_file_error("sh: cannot execute ", path, ret);
     return ret;
 }
 
-// 上游 exec 成功会关闭标准输出备份，失败则向备份写入诊断后退出。
-// 只等备份关闭，不等程序执行完毕，此时上游可以阻塞在数据管道上。
-static i32 collect_errors(i32 fds[2]) {
-    sys_close(fds[1]);
-    char buf[MAX_FILE_NAME_LEN + 1];
-    i32 len;
-    while ((len = sys_read(fds[0], buf, sizeof(buf) - 1)) > 0) {
-        buf[len] = '\0';
-        putstr(buf);
-    }
-    sys_close(fds[0]);
-    return len;
-}
-
-static i32 wait_pipeline(const i32* pids, i32 count, bool is_output_file) {
+static i32 wait_pipeline(const i32* pids, i32 count) {
     // 所有段都启动后才能等待，否则写端可能在读者启动前就填满管道。
     i32 wait_ret = 0;
     i32 status = 0;
@@ -326,51 +354,37 @@ static i32 wait_pipeline(const i32* pids, i32 count, bool is_output_file) {
             wait_ret = ret;
     }
 
-    // fork 后父子进程的偏移量独立，后续输出不能覆盖子进程写入的内容。
-    if (is_output_file) {
-        i32 ret = sys_seek(FD_STDOUT, 0, SEEK_END);
-        if (ret)
-            return ret;
-    }
-    if (wait_ret) {
-        putstr("sh: wait failed, error "); put_i64(wait_ret, 10); putch('\n');
-        return wait_ret;
-    }
-    return status;
-}
-
-static i32 run_pipeline(const struct command* cmds, i32 count, bool is_output_file) {
-    // 普通文件的偏移量不共享。由父进程先写上游的启动错误，末段再继承更新后的偏移。
-    i32 errors[2] = { -1, -1 };
-    i32 ret = 0;
-    if (is_output_file && count > 1) {
-        ret = sys_pipe(errors);
-        if (ret) {
-            putstr("sh: pipe failed, error "); put_i64(ret, 10); putch('\n');
-            return ret;
+    // 外部程序传给 sh 的文件可能没有 O_APPEND。fork 后偏移独立，下一条命令
+    // 继承父进程的偏移，需在子进程写完后将两个普通文件输出分别移到文件尾。
+    for (i32 fd = FD_STDOUT; fd <= FD_STDERR; fd++) {
+        struct stat stat;
+        if (!sys_fstat(fd, &stat) && (stat.st_mode & S_IFMT) == S_IFREG) {
+            i32 ret = sys_seek(fd, 0, SEEK_END);
+            if (ret)
+                return report_file_error("sh: cannot seek output", NULL, ret);
         }
     }
 
+    if (wait_ret)
+        return report_file_error("sh: wait failed", NULL, wait_ret);
+    return status;
+}
+
+static i32 run_pipeline(const struct command* cmds, i32 count) {
+    // 只有独立的 cd 改变 Shell 本身的工作目录。管道中的 cd 随子进程退出。
+    if (count == 1 && !strcmp(cmds[0].argv[0], "cd"))
+        return run_cd(&cmds[0]);
+
+    i32 ret = 0;
     i32 pids[count];
     i32 started = 0;
     i32 read_fd = -1;
     while (started < count) {
-        // 只有独立的 cd 改变 Shell 本身的工作目录。管道中的 cd 随子进程退出。
-        bool is_cd = !strcmp(cmds[started].argv[0], "cd");
-        if (is_cd && count == 1)
-            return run_cd(&cmds[started]);
         i32 fds[2] = { -1, -1 };
         if (started + 1 < count) {
             ret = sys_pipe(fds);
             if (ret) {
-                putstr("sh: pipe failed, error "); put_i64(ret, 10); putch('\n');
-                break;
-            }
-        } else if (errors[0] >= 0) {
-            ret = collect_errors(errors);
-            errors[0] = -1;
-            if (ret) {
-                putstr("sh: cannot read pipe errors\n");
+                report_file_error("sh: pipe failed", NULL, ret);
                 break;
             }
         }
@@ -379,14 +393,6 @@ static i32 run_pipeline(const struct command* cmds, i32 count, bool is_output_fi
         if (!pid) {
             if (fds[0] >= 0)
                 sys_close(fds[0]);
-            if (errors[0] >= 0) {
-                sys_close(errors[0]);
-                i32 ret = move_fd(errors[1], FD_STDOUT);
-                if (ret)
-                    sys_exit(ret);
-            }
-            if (is_cd)
-                sys_exit(run_cd(&cmds[started]));
             sys_exit(runcmd(&cmds[started], read_fd, fds[1]));
         }
 
@@ -397,8 +403,7 @@ static i32 run_pipeline(const struct command* cmds, i32 count, bool is_output_fi
             sys_close(fds[1]);
         read_fd = fds[0];
         if (pid < 0) {
-            putstr("sh: fork failed, error "); put_i64(pid, 10); putch('\n');
-            ret = pid;
+            ret = report_file_error("sh: fork failed", NULL, pid);
             break;
         }
         pids[started++] = pid;
@@ -407,16 +412,12 @@ static i32 run_pipeline(const struct command* cmds, i32 count, bool is_output_fi
     // 创建中途失败时，已启动的命令还可能阻塞在终端输入上。
     if (read_fd >= 0)
         sys_close(read_fd);
-    if (errors[0] >= 0) {
-        sys_close(errors[0]);
-        sys_close(errors[1]);
-    }
     if (started < count) {
         for (i32 i = 0; i < started; i++)
             sys_kill(pids[i]);
     }
 
-    i32 status = wait_pipeline(pids, started, is_output_file);
+    i32 status = wait_pipeline(pids, started);
     return ret ? ret : status;
 }
 
@@ -497,8 +498,6 @@ i32 main(i32 argc, char* argv[]) {
     i32 fd = open_script(argc == 2 ? argv[1] : NULL, &interactive, &remaining);
     if (fd < 0)
         return fd;
-    struct stat stat;
-    bool is_output_file = !sys_fstat(FD_STDOUT, &stat) && (stat.st_mode & S_IFMT) == S_IFREG;
 
     const char* prompt = interactive ? "$ " : NULL;
     i32 status = 0;
@@ -526,7 +525,7 @@ i32 main(i32 argc, char* argv[]) {
         const char* args[slots < SH_BUF_SIZE ? slots : SH_BUF_SIZE];
         i32 count = parse_pipeline(line, cmds, args);
         // 失败后仍可执行下一条命令。脚本以最后一条非空命令的状态退出。
-        status = count < 0 ? count : run_pipeline(cmds, count, is_output_file);
+        status = count < 0 ? count : run_pipeline(cmds, count);
     }
     if (fd != FD_STDIN)
         sys_close(fd);
