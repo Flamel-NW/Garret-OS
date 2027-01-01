@@ -16,7 +16,10 @@ static i32 sys_exit(u64 arg[]) {
 static i32 sys_exec(u64 arg[]) {
     const char* path = (const char*) arg[0];
     u64 len = arg[1];
-    return do_execve(path, len);
+    i64 argc = (i64) arg[2];
+    const char* const* argv = (const char* const*) arg[3];
+
+    return do_execve(path, len, argc, argv);
 }
 
 static i32 sys_fork(u64 arg[]) {

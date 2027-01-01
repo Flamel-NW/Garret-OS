@@ -17,6 +17,9 @@
 #define HASH_SHIFT      10
 #define HASH_LIST_SIZE  (1 << 10)
 
+#define USER_STACK_ALIGN       16  // RV64 psABI
+#define USER_STACK_INIT_PAGES  4
+
 
 static inline u32 pid_hash(i32 pid) {
     return hash32(pid, HASH_SHIFT);
@@ -51,7 +54,7 @@ void kernel_proc_entry();
 // switch.S
 void switch_proc(struct context* from, struct context* to);
 
-static i32 kernel_execve(const char* path) {
+static i32 kernel_execve(const char* path, i32 argc, const char* const argv[]) {
     putstr("kernel_execve: pid = "); put_i64(g_curr_proc->pid, 10);
     putstr(", path = \""); putstr(path); putstr("\"\n");
 
@@ -60,11 +63,13 @@ static i32 kernel_execve(const char* path) {
     register u64 a0 __asm__ ("a0") = SYS_EXEC;
     register u64 a1 __asm__ ("a1") = (u64) path;
     register u64 a2 __asm__ ("a2") = len;
+    register u64 a3 __asm__ ("a3") = (u64) argc;
+    register u64 a4 __asm__ ("a4") = (u64) argv;
     register u64 a7 __asm__ ("a7") = EBREAK_MAGIC;
 
     __asm__ volatile ("c.ebreak"
         : "+r" (a0)
-        : "r" (a1), "r" (a2), "r" (a7)
+        : "r" (a1), "r" (a2), "r" (a3), "r" (a4), "r" (a7)
         : "memory");
 
     return (i32) a0;
@@ -231,7 +236,9 @@ static i32 copy_fm(struct pcb* proc, u32 clone_flag) {
         if (!fm)
             return -E_NO_MEM;
 
+        down(&old_fm->sem);
         i32 ret = dup_fm(old_fm, fm);
+        up(&old_fm->sem);
         if (ret) {
             del_fm(fm);
             return ret;
@@ -243,16 +250,19 @@ static i32 copy_fm(struct pcb* proc, u32 clone_flag) {
     return 0;
 }
 
-static void put_fm(struct pcb* proc) {
-    struct file_manager* fm = proc->fm;
-    if (!fm)
-        return;
-
+static void dec_fm_use_count(struct file_manager* fm) {
     ASSERT(fm->use_count > 0);
-    proc->fm = NULL;
     fm->use_count--;
     if (!fm->use_count)
         del_fm(fm);
+}
+
+static void put_fm(struct pcb* proc) {
+    struct file_manager* fm = proc->fm;
+    if (fm) {
+        proc->fm = NULL;
+        dec_fm_use_count(fm);
+    }
 }
 
 // copy_proc - setup the trapframe on the  process's kernel stack top and
@@ -371,7 +381,10 @@ static i32 user_main(void* arg) {
         PANIC("init stdout failed.");
     }
 
-    i32 ret = kernel_execve(TEST);
+    // 内核线程没有用户地址空间，参数数组须位于 kernel_access() 允许的内核映像内。
+    static const char* const argv[] = { TEST, NULL };
+    i32 argc = sizeof(argv) / sizeof(argv[0]) - 1;
+    i32 ret = kernel_execve(TEST, argc, argv);
     put_fm(g_curr_proc);
     putstr("kernel_execve returned "); put_i64(ret, 10); putch('\n');
     PANIC("user_main execve failed!");
@@ -584,10 +597,39 @@ static i32 read_bin(i32 fd, void* buf, u64 len, u64 offset) {
     return copied == len ? 0 : -E_INVAL_ELF;
 }
 
-// fd 由调用者打开并关闭，加载期间独占。
-static i32 load_bin(i32 fd) {
-    if (g_curr_proc->vmm)
-        PANIC("load_bin: g_curr_proc->vmm must be empty.");
+// 加载期间独占 fd，只借用 kargv。两者均由 do_execve() 释放。
+static i32 load_bin(i32 fd, i32 argc, char* const kargv[]) {
+    ASSERT(argc >= 0 && argc <= MAX_EXEC_ARG_COUNT && kargv[argc] == NULL);
+
+    // 从 sp 向高地址依次存放 argc、argv（含末尾 NULL）、字符串和对齐填充。
+    u64 arg_len[MAX_EXEC_ARG_COUNT];
+    u64 arg_size = sizeof(u64) + (argc + 1) * sizeof(char*);
+    for (i32 i = 0; i < argc; i++) {
+        arg_len[i] = strlen(kargv[i]) + 1;
+        arg_size += arg_len[i];
+    }
+    arg_size = roundup(arg_size, USER_STACK_ALIGN);
+
+    // 参数占满的整页不能用于向下压栈。栈底的第一页留作保护页。
+    u64 num_stack_pages = USER_STACK_INIT_PAGES + arg_size / PAGE_SIZE;
+    if (num_stack_pages >= USER_PAGE)
+        return -E_TOO_BIG;
+    u64 sp = USER_STACK_END - arg_size;
+
+    struct vm_manager* old_vmm = g_curr_proc->vmm;
+    if (old_vmm) {
+        g_curr_proc->p_gpt = g_bpt;
+        write_satp(va2pa((u64) g_bpt));
+        flush_tlb();
+        g_curr_proc->vmm = NULL;
+
+        old_vmm->use_count--;
+        if (!old_vmm->use_count) {
+            del_vmas(old_vmm);
+            free_gpt(old_vmm);
+            del_vmm(old_vmm);
+        }
+    }
 
     struct stat stat;
     i32 ret = fstat_file(fd, &stat);
@@ -746,8 +788,7 @@ static i32 load_bin(i32 fd) {
     u32 vm_flags = VMA_READ | VMA_WRITE | VMA_STACK;
 
     ret = vm_map(vmm, USER_STACK_BEGIN, USER_STACK_SIZE, vm_flags, NULL);
-    // 预先分配栈顶的 4 页。
-    for (u64 i = 1; !ret && i <= 4; i++) {
+    for (u64 i = 1; !ret && i <= num_stack_pages; i++) {
         u64 addr = USER_STACK_END - i * PAGE_SIZE;
         struct page* page = alloc_page_gpte(vmm->p_gpt, addr, PTE_USER & ~PTE_X);
         if (!page) {
@@ -768,7 +809,18 @@ static i32 load_bin(i32 fd) {
     g_curr_proc->vmm = vmm;
     g_curr_proc->p_gpt = vmm->p_gpt;  // Store kernel virtual address, not physical address
     write_satp(va2pa((u64) vmm->p_gpt));
-    flush_tlb(); 
+    flush_tlb();
+
+    // 新页表已生效，栈页均已映射。argv 中只写入用户虚拟地址。
+    *(u64*) sp = argc;
+    char** argv = (char**) (sp + sizeof(u64));
+    char* dst = (char*) (argv + argc + 1);
+    for (i32 i = 0; i < argc; i++) {
+        argv[i] = dst;
+        memcpy(dst, kargv[i], arg_len[i]);
+        dst += arg_len[i];
+    }
+    argv[argc] = NULL;
 
     // setup trapframe for user environment
     struct trapframe* tf = g_curr_proc->tf;
@@ -776,69 +828,138 @@ static i32 load_bin(i32 fd) {
     u64 sstatus = tf->sstatus;
     memset(tf, 0, sizeof(struct trapframe));
 
-    tf->gpr.sp = USER_STACK_END;
+    tf->gpr.sp = sp;
     tf->sepc = elf.e_entry;
     tf->sstatus = sstatus & ~(SSTATUS_SPP | SSTATUS_SPIE);
 
     return 0;
 }
 
-// 先打开可执行文件，成功后再释放旧地址空间。
-i32 do_execve(const char* name, u64 len) {
-    if (!name || !len)
+// 调用者持有 vmm 锁。栈的 VMA 包含尚未映射的页，读取参数不能触发补页。
+static bool check_exec_read(struct vm_manager* vmm, const void* src, u64 len) {
+    u64 addr = (u64) src;
+    if (!check_vmm(vmm, addr, len, false))
+        return false;
+    if (!vmm)
+        return true;
+
+    u32 flags = PTE_V | PTE_U | PTE_R;
+    for (u64 va = rounddown(addr, PAGE_SIZE); va < addr + len; va += PAGE_SIZE) {
+        pte_t* p_pte = get_pte(vmm->p_gpt, va, false);
+        if (!p_pte || (*p_pte & flags) != flags)
+            return false;
+    }
+    return true;
+}
+
+static i32 copy_exec_arg(struct vm_manager* vmm, char* dst, const char* src) {
+    u64 remaining = MAX_EXEC_ARG_LEN + 1;
+    while (remaining) {
+        u64 len = PAGE_SIZE - get_offset((u64) src);
+        if (len > remaining)
+            len = remaining;
+        if (!check_exec_read(vmm, src, len))
+            return -E_INVAL;
+
+        for (u64 i = 0; i < len; i++) {
+            char c = *src++;
+            *dst++ = c;
+            if (c == '\0')
+                return 0;
+        }
+        remaining -= len;
+    }
+    return -E_TOO_BIG;
+}
+
+// kargv 由调用者清零并释放，只保存内核分配的字符串。
+static i32 copy_exec_args(struct vm_manager* vmm, i32 argc, const char* const argv[], char* kargv[]) {
+    const char* args[MAX_EXEC_ARG_COUNT + 1];
+    u64 size = (argc + 1) * sizeof(*argv);
+    if (!check_exec_read(vmm, argv, size))
         return -E_INVAL;
-    if (len > MAX_FILE_PATH_LEN)
+    memcpy(args, argv, size);
+    if (args[argc])
+        return -E_INVAL;
+
+    for (i32 i = 0; i < argc; i++) {
+        if (!args[i])
+            return -E_INVAL;
+        kargv[i] = malloc(MAX_EXEC_ARG_LEN + 1);
+        if (!kargv[i])
+            return -E_NO_MEM;
+
+        i32 ret = copy_exec_arg(vmm, kargv[i], args[i]);
+        if (ret)
+            return ret;
+    }
+    return 0;
+}
+
+static void free_exec_args(char* kargv[]) {
+    for (i32 i = 0; kargv[i]; i++)
+        free(kargv[i], MAX_EXEC_ARG_LEN + 1);
+}
+
+// 先打开可执行文件，成功后再释放旧地址空间。
+i32 do_execve(const char* name, u64 len, i64 argc, const char* const argv[]) {
+    if (!name || !len || argc < 0 || (argc == 0) != (argv == NULL))
+        return -E_INVAL;
+    if (len > MAX_FILE_PATH_LEN || argc > MAX_EXEC_ARG_COUNT)
         return -E_TOO_BIG;
 
     char* path = malloc(len + 1);
     if (!path)
         return -E_NO_MEM;
 
+    char* kargv[MAX_EXEC_ARG_COUNT + 1] = { NULL };
     struct vm_manager* vmm = g_curr_proc->vmm;
+    i32 ret = -E_INVAL;
     lock_vmm(vmm);
-    bool is_valid = check_vmm(vmm, (u64) name, len, false);
-    if (is_valid)
+    if (check_exec_read(vmm, name, len)) {
         memcpy(path, name, len);
+        path[len] = '\0';
+        if (strlen(path) == len)
+            ret = argc ? copy_exec_args(vmm, argc, argv, kargv) : 0;
+    }
     unlock_vmm(vmm);
 
-    path[len] = '\0';
-    if (!is_valid || strlen(path) != len) {
+    // 保留旧表的引用，直到 exec 成功。只在私有副本中关闭非标准描述符。
+    struct file_manager* old_fm = g_curr_proc->fm;
+    if (!ret)
+        ret = copy_fm(g_curr_proc, 0);
+    if (ret) {
+        free_exec_args(kargv);
         free(path, len + 1);
-        return -E_INVAL;
+        return ret;
     }
 
     char temp_name[PROC_NAME_LEN] = { 0 };
     u64 name_len = len < PROC_NAME_LEN ? len : PROC_NAME_LEN - 1;
     memcpy(temp_name, path, name_len);
 
+    close_files(g_curr_proc->fm);
     i32 fd = open_file(path, O_RDONLY);
     free(path, len + 1);
     if (fd < 0)
-        return fd;
-
-    if (vmm) {
-        g_curr_proc->p_gpt = g_bpt;
-        write_satp(va2pa((u64) g_bpt));
-        flush_tlb();
-        g_curr_proc->vmm = NULL;
-
-        vmm->use_count--;
-        if (!vmm->use_count) {
-            del_vmas(vmm);
-            free_gpt(vmm);
-            del_vmm(vmm);
-        }
+        ret = fd;
+    else {
+        ret = load_bin(fd, argc, kargv);
+        if (close_file(fd))
+            WARN("close executable failed.");
     }
-
-    i32 ret = load_bin(fd);
-    if (close_file(fd))
-        WARN("close executable failed.");
+    free_exec_args(kargv);
 
     if (ret) {
+        put_fm(g_curr_proc);
+        g_curr_proc->fm = old_fm;
+        if (fd < 0 || g_curr_proc->vmm)
+            return ret;
         do_exit(ret);
         PANIC("do_exit returned.");
     }
 
+    dec_fm_use_count(old_fm);
     memcpy(g_curr_proc->name, temp_name, sizeof(temp_name));
     return 0;
 }

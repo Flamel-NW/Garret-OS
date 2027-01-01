@@ -62,4 +62,8 @@
 #define MAX_FILE_NAME_LEN   255
 #define MAX_FILE_PATH_LEN   4095
 
+/* SYS_EXEC limits */
+#define MAX_EXEC_ARG_COUNT  32          // includes argv[0], excludes the trailing NULL
+#define MAX_EXEC_ARG_LEN    4095        // bytes per argument, excluding '\0'
+
 #endif // __LIB_UNISTD_H__

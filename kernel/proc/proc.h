@@ -157,8 +157,8 @@ i32 do_exit(i32 errno);
 // @stack  - the parent's user stack pointer. if stack == 0, It means to fork a kernel thread.
 i32 do_fork(u64 stack, struct trapframe* tf, u32 clone_flag);
 
-// 按路径加载 ELF，len 不包含末尾的空字符。
-i32 do_execve(const char* name, u64 len);
+// len 不含路径结束符。仅按路径执行时 argc 为 0，argv 为 NULL。
+i32 do_execve(const char* name, u64 len, i64 argc, const char* const argv[]);
 
 // do_yield - ask the scheduler to need_reschedule
 i32 do_yield();

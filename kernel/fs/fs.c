@@ -6,6 +6,7 @@
 #include "vfs.h"
 #include "dev.h"
 #include "stdio.h"
+#include "unistd.h"
 
 
 void init_fs() {
@@ -53,8 +54,8 @@ void del_fm(struct file_manager* fm) {
 void close_files(struct file_manager* fm) {
     ASSERT(fm != NULL && fm->use_count > 0);
 
-    // 保留标准输入和标准输出
-    for (u64 i = 2; i < MAX_FD_COUNT; i++) {
+    // 保留标准输入、标准输出及其重定向状态。
+    for (u64 i = FD_STDOUT + 1; i < MAX_FD_COUNT; i++) {
         struct file* file = &fm->fd_array[i];
         if (file->state == FD_OPENED)
             close_fd_entry(file);

@@ -32,6 +32,10 @@ i32 sys_exit(i32 status) {
     return ret;
 }
 
+i32 sys_exec(const char* path, u64 len, i32 argc, const char* const argv[]) {
+    return syscall(SYS_EXEC, (u64) path, len, (u64) argc, (u64) argv, 0);
+}
+
 i32 sys_fork() {
     return syscall(SYS_FORK, 0, 0, 0, 0, 0);
 }

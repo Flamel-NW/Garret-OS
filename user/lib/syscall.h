@@ -9,6 +9,9 @@ struct dirent;
 
 i32 sys_yield();
 i32 sys_exit(i32 status);
+// len 不含路径末尾的 '\0'。仅按路径执行时传入 argc = 0、argv = NULL。
+// 传参时 argc 包含程序名 argv[0]，argv[argc] 为 NULL。
+i32 sys_exec(const char* path, u64 len, i32 argc, const char* const argv[]);
 i32 sys_fork();
 i32 sys_wait(i32 pid, i32* wait_status);
 i32 sys_getpid();
