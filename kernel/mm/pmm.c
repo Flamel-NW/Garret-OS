@@ -111,7 +111,7 @@ static void init_page() {
 // get_page - get related page struct for addr using a gpte
 struct page* get_page(pte_t* p_gpt, u64 addr, pte_t** pp_pte) {
     pte_t* p_pte = get_pte(p_gpt, addr, 0);
-    if (p_pte)
+    if (pp_pte)
         *pp_pte = p_pte;
     if (p_pte && *p_pte & PTE_V)
         return pte2page(*p_pte);
@@ -306,6 +306,7 @@ static void test_page() {
     struct page* p2;
     p1 = alloc_page();
     ASSERT(add_page(g_bpt, p1, 0, 0) == 0);
+    ASSERT(get_page(g_bpt, 0, NULL) == p1);
 
     pte_t* p_pte = get_pte(g_bpt, 0x0, 0);
     ASSERT(p_pte != NULL);
