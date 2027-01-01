@@ -19,7 +19,7 @@ CASES = (
     "sleep", "sleepkill", "priority", "matrix", "divzero", "faultread",
     "faultreadkernel", "testbss", "filetest", "dirtest", "seektest", "trunctest",
     "duptest", "unlinktest", "fulltest", "linktest", "symlinktest", "sh", "persist",
-    "unmount",
+    "unmount", "flush",
 )
 
 # 对照 RISC-V uCore Lab8 tools/grade.sh 的 default_check，使用本项目的自测标记。
@@ -154,6 +154,15 @@ PERSIST = (
     )),
 )
 
+# 额外设计：每次启动只让第一次刷盘返回 EIO，普通数据读写不受影响。
+FLUSH_ERROR = """[inject-error]
+event = "flush_to_disk"
+iotype = "flush"
+errno = "5"
+once = "on"
+immediately = "on"
+"""
+
 
 def copy_sources(build):
     # 包含本地未提交的源码，不带入旧目标文件、启动配置或调试器配置。
@@ -280,10 +289,12 @@ def check_program(name, pid, output, build):
         require_lines(output, (f"sleep {i} * 100 slices." for i in range(1, 11)))
 
 
-def run_qemu(name, build, log, timeout, commands=SHELL, *, stop_at_prompt=False):
+def run_qemu(name, build, log, timeout, commands=SHELL, *, stop_at_prompt=False,
+             inject_flush_error=False, expect_unmount_error=False):
+    disk = "blkdebug:flush-error.conf:disk.img" if inject_flush_error else "disk.img"
     cmd = ["qemu-system-riscv64", "-machine", "virt", "-nographic", "-monitor", "none",
            "-global", "virtio-mmio.force-legacy=false",
-           "-drive", "file=disk.img,if=none,format=raw,id=disk0,cache=writeback,werror=report",
+           "-drive", f"file={disk},if=none,format=raw,id=disk0,cache=writeback,werror=report",
            "-device", "virtio-blk-device,drive=disk0,bus=virtio-mmio-bus.0",
            "-kernel", "Garret-OS"]
     with subprocess.Popen(cmd, cwd=build, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -302,7 +313,14 @@ def run_qemu(name, build, log, timeout, commands=SHELL, *, stop_at_prompt=False)
             if name != "sh":
                 pid = check_boot(name, output, build)
                 check_program(name, pid, output, build)
-            require_lines(output, SHUTDOWN)
+            if expect_unmount_error:
+                # 失败后 cleanup_vfs 会再同步一次，不能误报卸载或内存检查成功。
+                expected = ["all user-mode processes have quit.", "unmount_vfs_devs returned -1",
+                            "init proc exit.", "Bye Bye!"]
+                if output.strip().splitlines() != expected:
+                    raise RuntimeError(f"卸载时应报告 FLUSH 失败，实际收到 {output[:300]!r}")
+            else:
+                require_lines(output, SHUTDOWN)
         finally:
             # 内核输出 Bye Bye! 后仍运行 idle。失败、超时和中断也要回收 QEMU。
             if stop_at_prompt:
@@ -317,7 +335,7 @@ def run_qemu(name, build, log, timeout, commands=SHELL, *, stop_at_prompt=False)
 
 def run_case(name, build, log, timeout):
     # 每个用例只准备一次磁盘。各轮之间不清理、不重新构建。
-    program = {"persist": "sh", "unmount": "filetest"}.get(name, name)
+    program = {"persist": "sh", "unmount": "filetest", "flush": "sh"}.get(name, name)
     mode = "all" if program == "sh" else "single"
     (build / "disk.img").unlink(missing_ok=True)
     result = subprocess.run(["make", "-s", "Garret-OS", f"TEST={program}", f"USER_MODE={mode}",
@@ -340,6 +358,15 @@ def run_case(name, build, log, timeout):
         # 额外设计：filetest 在 fsync 后删除文件，只有卸载能写回这次删除的元数据。
         boot("独立运行 filetest，删除 filetest.tmp 后正常卸载")
         boot("重启同一卷，由 filetest 检查 filetest.tmp 不存在")
+    elif name == "flush":
+        (build / "flush-error.conf").write_text(FLUSH_ERROR, encoding="ascii")
+        boot("提示符前 FLUSH 失败，下一条命令重新同步", inject_flush_error=True, commands=(
+            ("echo first >retry", "sh: cannot sync /, error -1"),
+            ("echo second >>retry", ""),
+            ("cat retry", "first\nsecond"),
+        ))
+        # 不执行任何命令，确保这次启动的首个 FLUSH 来自卸载。
+        boot("卸载时 FLUSH 失败", commands=(), inject_flush_error=True, expect_unmount_error=True)
     else:
         run_qemu(program, build, log, timeout)
 
@@ -348,7 +375,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cases", nargs="*",
                         help="用例名，默认全部运行。sh 检查 Shell 交互，persist 检查跨重启持久化，"
-                             "unmount 检查卸载写回")
+                             "unmount 检查卸载写回，flush 检查 VirtIO 刷盘错误")
     parser.add_argument("--list", action="store_true", help="列出可选用例")
     parser.add_argument("--timeout", type=int, default=90, help="每次启动、Shell 命令或退出的超时秒数")
     args = parser.parse_args()
