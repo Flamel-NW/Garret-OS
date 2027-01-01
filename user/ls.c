@@ -53,7 +53,7 @@ static i32 open_path(const char* path, struct stat* stat) {
 // 尽量整行写入管道或重定向文件，短写时从剩余部分继续。
 static i32 write_line(char* end) {
     *end++ = '\n';
-    return write_all(FD_STDOUT, g_line, end - g_line);
+    return write_output("ls", g_line, end - g_line);
 }
 
 static char* append_number(char* p, u64 value, u32 width) {

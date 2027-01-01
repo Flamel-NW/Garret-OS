@@ -1,4 +1,5 @@
 #include "errno.h"
+#include "file.h"
 #include "stdio.h"
 #include "syscall.h"
 #include "unistd.h"
@@ -17,5 +18,5 @@ i32 main(i32 argc, char* argv[]) {
         return len;
     }
     buf[len++] = '\n';
-    return write_all(FD_STDOUT, buf, len);
+    return write_output("readlink", buf, len);
 }

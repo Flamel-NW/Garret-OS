@@ -1,7 +1,7 @@
 #include "errno.h"
+#include "file.h"
 #include "stdio.h"
 #include "string.h"
-#include "unistd.h"
 
 static const struct {
     const char* name;
@@ -36,7 +36,7 @@ i32 main(i32 argc, char* argv[]) {
         if (argc == 2 && strcmp(argv[1], g_commands[i].name))
             continue;
         const char* usage = g_commands[i].usage;
-        i32 ret = write_all(FD_STDOUT, usage, strlen(usage));
+        i32 ret = write_output("help", usage, strlen(usage));
         if (ret || argc == 2)
             return ret;
     }
@@ -48,5 +48,5 @@ i32 main(i32 argc, char* argv[]) {
         "\nUse double quotes for spaces.  < input   > replace   >> append   | pipe   ; next\n"
         "cat, grep and wc read stdin with no files or with -. Ctrl+D ends terminal input.\n"
         "Press Ctrl+C at the prompt to quit the shell.\n";
-    return write_all(FD_STDOUT, notes, sizeof(notes) - 1);
+    return write_output("help", notes, sizeof(notes) - 1);
 }

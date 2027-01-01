@@ -56,7 +56,7 @@ static i32 print_counts(const bool* fields, const u64* counts, const char* name)
         p += len;
     }
     *p++ = '\n';
-    return write_all(FD_STDOUT, line, p - line);
+    return write_output("wc", line, p - line);
 }
 
 i32 main(i32 argc, char* argv[]) {

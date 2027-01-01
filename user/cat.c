@@ -1,7 +1,6 @@
 #include "errno.h"
 #include "file.h"
 #include "stdio.h"
-#include "unistd.h"
 
 i32 main(i32 argc, char* argv[]) {
     i32 first = get_options(argc, argv, "", NULL);
@@ -22,7 +21,7 @@ i32 main(i32 argc, char* argv[]) {
 
         char buf[4096];
         while ((ret = read_input(&file, buf, sizeof(buf))) > 0) {
-            i32 error = write_all(FD_STDOUT, buf, ret);
+            i32 error = write_output("cat", buf, ret);
             if (error) {
                 close_input(&file);
                 return error;

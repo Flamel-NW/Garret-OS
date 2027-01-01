@@ -1,3 +1,4 @@
+#include "file.h"
 #include "stdio.h"
 #include "string.h"
 #include "syscall.h"
@@ -13,5 +14,5 @@ i32 main(void) {
 
     u64 len = strlen(path);
     path[len++] = '\n';
-    return write_all(FD_STDOUT, path, len);
+    return write_output("pwd", path, len);
 }

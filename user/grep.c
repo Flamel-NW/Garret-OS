@@ -3,7 +3,6 @@
 #include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
-#include "unistd.h"
 
 #define GREP_IGNORE_CASE    0
 #define GREP_NUMBER         1
@@ -68,9 +67,9 @@ static bool match_line(const struct grep_options* options, u64 len) {
 
 static i32 print_line(const struct grep_options* options, const char* path, u64 number, u64 len) {
     if (options->multiple) {
-        i32 ret = write_all(FD_STDOUT, path, strlen(path));
+        i32 ret = write_output("grep", path, strlen(path));
         if (!ret)
-            ret = write_all(FD_STDOUT, ":", 1);
+            ret = write_output("grep", ":", 1);
         if (ret)
             return ret;
     }
@@ -79,12 +78,12 @@ static i32 print_line(const struct grep_options* options, const char* path, u64 
         u64toa(number, 10, buf, sizeof(buf));
         u64 size = strlen(buf);
         buf[size++] = ':';
-        i32 ret = write_all(FD_STDOUT, buf, size);
+        i32 ret = write_output("grep", buf, size);
         if (ret)
             return ret;
     }
     g_line[len++] = '\n';
-    return write_all(FD_STDOUT, g_line, len);
+    return write_output("grep", g_line, len);
 }
 
 static i32 grep_file(const struct grep_options* options, const char* path, bool* found) {

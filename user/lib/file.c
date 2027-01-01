@@ -114,6 +114,14 @@ i32 close_input(struct input_file* file) {
     return file->fd == FD_STDIN ? 0 : sys_close(file->fd);
 }
 
+i32 write_output(const char* command, const void* buf, u64 len) {
+    i32 ret = write_all(FD_STDOUT, buf, len);
+    // 下游可在读完所需数据后提前退出，断管只返回错误码。
+    if (ret && ret != -E_PIPE)
+        report_file_error(command, ": cannot write stdout", ret);
+    return ret;
+}
+
 // exec 只保留标准输入和输出。诊断直接写终端，避免混入管道或重定向文件。
 i32 report_file_error(const char* message, const char* path, i32 ret) {
     i32 fd = sys_open("stdout:", O_WRONLY);
