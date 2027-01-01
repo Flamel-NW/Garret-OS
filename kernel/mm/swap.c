@@ -51,9 +51,8 @@ void swap_out(struct vm_manager* vmm, u64 num_pages) {
         putch('\n');
 
         *p_pte = addr2swap(page->pra_addr);
-        free_page(page);
-
         flush_tlb();
+        free_page(page);
     }
 }
 
