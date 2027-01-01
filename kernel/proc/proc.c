@@ -311,7 +311,7 @@ static i32 alloc_pid() {
 // @stack  - the parent's user stack pointer. if stack == 0, It means to fork a kernel thread.
 i32 do_fork(u64 stack, struct trapframe* tf, u32 clone_flag) {
     i32 ret = -E_NO_FREE_PROC;
-    if (g_num_proc > MAX_PROCESS) 
+    if (g_num_proc >= MAX_PROCESS)
         return ret;
     ret = -E_NO_MEM;
 
